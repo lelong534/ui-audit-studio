@@ -19,8 +19,14 @@ import {
   exportConfig,
   exportAllConfigs,
   generateHtmlReport,
+  generateMultiPageHtmlReport,
+  normalizePageUrl,
+  upsertPageReport,
+  aggregateMultiPageReport,
+  exportMultiPageConfigs,
   ALL_CHECKLIST_GROUPS,
   CHECKLIST_GROUP_META,
+  type AuditReport,
 } from './index.js';
 
 describe('color.ts — CSS Color Parsing & WCAG 2.1 Math', () => {
@@ -409,5 +415,227 @@ describe('Sprint 2 — Comprehensive Checklist Rules (UI_01 -> UI_08)', () => {
     expect(html).toContain('data-filter-group="UI_01"');
     expect(html).toContain('data-filter-group="UI_08"');
     expect(html).toContain('manual-progress-badge');
+  });
+});
+
+describe('Sprint 3 — Multi-Page Audit Session & Cross-Page Consistency (UI_06.3)', () => {
+  beforeEach(() => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = '';
+  });
+
+  function scanSimulatedPage(url: string, title: string, html: string): AuditReport {
+    document.head.innerHTML = `<title>${title}</title><link rel="icon" href="/favicon.ico" />`;
+    document.body.innerHTML = html;
+    const report = scanDocument(document);
+    return {
+      ...report,
+      url,
+      pageTitle: title,
+    };
+  }
+
+  it('captures layoutSignature (header, sidebar, nav, footer, breadcrumb, primaryFont, accentColors) during scanDocument', () => {
+    const report = scanSimulatedPage(
+      'https://erp.local/contracts',
+      'Danh sách Hợp đồng',
+      `
+        <div class="z-page" style="background-color: #FFFFFF; font-family: Inter, sans-serif;">
+          <header class="z-north" style="height: 56px; width: 1280px; background-color: #0F172A; color: #FFFFFF;">
+            <nav class="z-menubar" style="height: 40px;">Menu chính</nav>
+          </header>
+          <aside class="z-west" style="width: 220px; height: 600px; background-color: #F8FAFC;">Sidebar</aside>
+          <div aria-label="Breadcrumb" class="z-breadcrumb" style="height: 28px;">Trang chủ / Hợp đồng</div>
+          <main style="padding: 16px;">
+            <button class="z-button" style="background-color: #1D4ED8; color: #FFFFFF; font-family: Inter; font-size: 14px; height: 36px;">Tạo hợp đồng</button>
+          </main>
+          <footer class="z-south" style="height: 48px; background-color: #F1F5F9;">© 2026 ERP</footer>
+        </div>
+      `,
+    );
+
+    expect(report.layoutSignature).toBeDefined();
+    expect(report.layoutSignature?.header?.height).toBe(56);
+    expect(report.layoutSignature?.header?.zkWidgetClass).toBe('.z-north');
+    expect(report.layoutSignature?.sidebar?.width).toBe(220);
+    expect(report.layoutSignature?.sidebar?.zkWidgetClass).toBe('.z-west');
+    expect(report.layoutSignature?.nav?.height).toBe(40);
+    expect(report.layoutSignature?.footer?.height).toBe(48);
+    expect(report.layoutSignature?.breadcrumb?.height).toBe(28);
+    expect(report.layoutSignature?.primaryFont).toBe('Inter');
+    expect(report.layoutSignature?.accentColors).toContain('#1D4ED8');
+  });
+
+  it('upsertPageReport supports unlimited pages, updates matching normalized URL, and appends new URLs', () => {
+    const baseHtml = `<main style="background-color:#FFFFFF;padding:16px;"><p style="font-family:Inter;font-size:14px;color:#0F172A;">OK</p></main>`;
+    const p1 = scanSimulatedPage('https://erp.local/contracts/', 'Hợp đồng v1', baseHtml);
+    const p2 = scanSimulatedPage('https://erp.local/customers', 'Khách hàng', baseHtml);
+    const p3 = scanSimulatedPage('https://erp.local/reports#debt', 'Báo cáo Công nợ', baseHtml);
+    const p4 = scanSimulatedPage('https://erp.local/reports#revenue', 'Báo cáo Doanh thu', baseHtml);
+    const p1Updated = scanSimulatedPage('https://erp.local/contracts?reload=1', 'Hợp đồng v2', baseHtml);
+
+    expect(normalizePageUrl('https://erp.local/contracts/')).toBe('https://erp.local/contracts');
+    expect(normalizePageUrl('https://erp.local/contracts?reload=1')).toBe('https://erp.local/contracts');
+
+    let pages: AuditReport[] = [];
+    pages = upsertPageReport(pages, p1);
+    pages = upsertPageReport(pages, p2);
+    pages = upsertPageReport(pages, p3);
+    pages = upsertPageReport(pages, p4);
+    expect(pages).toHaveLength(4);
+
+    // Upsert same normalized URL updates in-place instead of duplicating
+    pages = upsertPageReport(pages, p1Updated);
+    expect(pages).toHaveLength(4);
+    expect(pages[0].pageTitle).toBe('Hợp đồng v2');
+  });
+
+  it('aggregateMultiPageReport detects UI_06.3 header drift (>8px), UI_06.3 missing sidebar, UI_06.1 font drift, UI_01.1 accent drift, and builds 8-group checklistSummary', () => {
+    const page1 = scanSimulatedPage(
+      'https://erp.local/contracts',
+      'Danh sách Hợp đồng',
+      `
+        <div class="z-page" style="background-color: #FFFFFF;">
+          <header class="z-north" style="height: 56px; width: 1280px;">Header</header>
+          <aside class="z-west" style="width: 220px; height: 600px;">Sidebar</aside>
+          <main style="padding: 16px;">
+            <span class="z-label" style="font-family: Inter; font-size: 14px; color: #94A3B8;">Nhãn mờ</span>
+            <button class="z-button" style="background-color: #1D4ED8; color: #FFFFFF; font-family: Inter; font-size: 14px; height: 36px;">Thêm mới</button>
+          </main>
+        </div>
+      `,
+    );
+
+    const page2 = scanSimulatedPage(
+      'https://erp.local/customers/new',
+      'Tạo mới Khách hàng',
+      `
+        <div class="z-page" style="background-color: #FFFFFF;">
+          <header class="z-north" style="height: 74px; width: 1280px;">Header cao +18px</header>
+          <aside class="z-west" style="width: 220px; height: 600px;">Sidebar</aside>
+          <main style="padding: 16px;">
+            <span class="z-label" style="font-family: Inter; font-size: 14px; color: #94A3B8;">Nhãn mờ lặp lại</span>
+            <button class="z-button" style="background-color: #1D4ED8; color: #FFFFFF; font-family: Inter; font-size: 14px; height: 36px;">Lưu khách hàng</button>
+          </main>
+        </div>
+      `,
+    );
+
+    const page3 = scanSimulatedPage(
+      'https://erp.local/reports/debt',
+      'Báo cáo Công nợ',
+      `
+        <div class="z-page" style="background-color: #FFFFFF;">
+          <header class="z-north" style="height: 56px; width: 1280px;">Header chuẩn</header>
+          <main style="padding: 16px;">
+            <p class="z-label" style="font-family: Georgia; font-size: 14px; color: #0F172A;">Bảng công nợ khách hàng</p>
+            <p style="font-family: Georgia; font-size: 14px; color: #0F172A;">Tổng dư nợ</p>
+            <button class="z-button" style="background-color: #EC4899; color: #FFFFFF; font-family: Georgia; font-size: 14px; height: 36px;">Xuất Excel</button>
+          </main>
+        </div>
+      `,
+    );
+
+    const multiReport = aggregateMultiPageReport([page1, page2, page3], 'Phiên kiểm định ERP ZK 7');
+
+    expect(multiReport.sessionName).toBe('Phiên kiểm định ERP ZK 7');
+    expect(multiReport.summary.totalPages).toBe(3);
+    expect(multiReport.summary.perPageStats).toHaveLength(3);
+    expect(multiReport.summary.checklistSummary).toHaveLength(8);
+
+    // UI_06.3 Header height drift (+18px > 8px -> error)
+    const headerDrift = multiReport.crossPageIssues.find(
+      (i) => i.checklistCode === 'UI_06.3' && i.region === 'header',
+    );
+    expect(headerDrift).toBeDefined();
+    expect(headerDrift?.severity).toBe('error');
+    expect(headerDrift?.affectedPages.some((p) => p.title === 'Tạo mới Khách hàng')).toBe(true);
+
+    // UI_06.3 Missing sidebar on page3 -> error
+    const missingSidebar = multiReport.crossPageIssues.find(
+      (i) => i.checklistCode === 'UI_06.3' && i.region === 'sidebar',
+    );
+    expect(missingSidebar).toBeDefined();
+    expect(missingSidebar?.severity).toBe('error');
+    expect(missingSidebar?.affectedPages.some((p) => p.title === 'Báo cáo Công nợ')).toBe(true);
+
+    // UI_06.1 Cross-page font drift (Georgia vs Inter)
+    const fontDrift = multiReport.crossPageIssues.find((i) => i.checklistCode === 'UI_06.1');
+    expect(fontDrift).toBeDefined();
+    expect(fontDrift?.affectedPages.some((p) => p.title === 'Báo cáo Công nợ')).toBe(true);
+
+    // UI_01.1 Cross-page accent color drift (#EC4899 vs #1D4ED8)
+    const accentDrift = multiReport.crossPageIssues.find((i) => i.checklistCode === 'UI_01.1');
+    expect(accentDrift).toBeDefined();
+    expect(accentDrift?.affectedPages.some((p) => p.title === 'Báo cáo Công nợ')).toBe(true);
+
+    // Checklist summary includes UI_06 cross-page auto issues
+    const ui06Summary = multiReport.summary.checklistSummary.find((g) => g.group === 'UI_06');
+    expect(ui06Summary?.autoIssues).toBeGreaterThanOrEqual(3);
+    expect(ui06Summary?.status).toBe('fail');
+
+    // exportMultiPageConfigs produces all 4 deduplicated config files
+    const exported = exportMultiPageConfigs(multiReport);
+    expect(exported).toHaveLength(4);
+    const filenames = exported.map((f) => f.filename);
+    expect(filenames).toEqual([
+      '_zkvariables.less',
+      'zk-audit-override.css',
+      'tokens.css',
+      'tokens.json',
+    ]);
+    const cssOverride = exported.find((f) => f.filename === 'zk-audit-override.css')!;
+    expect(cssOverride.content).toContain('.z-label');
+    // Deduplicated: .z-label block should appear once, not twice
+    const zLabelBlockMatches = cssOverride.content.match(/^\.z-label\s*\{/gm) ?? [];
+    expect(zLabelBlockMatches).toHaveLength(1);
+
+    // generateMultiPageHtmlReport renders all 6 sections, dual filter controls, and print A4 rules
+    const html = generateMultiPageHtmlReport(multiReport);
+    expect(html).toContain('<!DOCTYPE html>');
+    expect(html).toContain('Phiên kiểm định ERP ZK 7');
+    expect(html).toContain('Bảng tổng quan từng trang (3 màn hình)');
+    expect(html).toContain('Bảng tổng hợp Checklist UI_01 → UI_08');
+    expect(html).toContain('Đối chiếu chéo giữa các trang (UI_06.3 · UI_06.1 · UI_01.1)');
+    expect(html).toContain('UI_06.3');
+    expect(html).toContain('data-filter-page="all"');
+    expect(html).toContain('data-filter-page="0"');
+    expect(html).toContain('id="page-filter-select"');
+    expect(html).toContain('data-filter-group="UI_06"');
+    expect(html).toContain('Brand Evidence');
+    expect(html).toContain('Checklist Thủ công tương tác');
+    expect(html).toContain('@media print');
+    expect(html).toContain('size: A4');
+    expect(html).toContain('break-inside: avoid');
+    expect(html).toContain('print-color-adjust: exact');
+  });
+});
+
+describe('normalizeFontFamilyName', () => {
+  it('gop font dat ten theo do dam ve ho goc', async () => {
+    const { normalizeFontFamilyName, parsePrimaryFontFamily } = await import('./checklist-rules.js');
+    expect(normalizeFontFamilyName('Roboto-Bold')).toBe('Roboto');
+    expect(normalizeFontFamilyName('Roboto-SemiBold')).toBe('Roboto');
+    expect(normalizeFontFamilyName('Roboto-Regular')).toBe('Roboto');
+    expect(normalizeFontFamilyName('Open Sans Bold Italic')).toBe('Open Sans');
+    expect(normalizeFontFamilyName('Plus Jakarta Sans')).toBe('Plus Jakarta Sans');
+    expect(normalizeFontFamilyName('Segoe UI')).toBe('Segoe UI');
+    expect(parsePrimaryFontFamily('"Roboto-Medium", sans-serif')).toBe('Roboto');
+  });
+});
+
+describe('ZK noise filters', () => {
+  it('gom spacing-off-grid trung lap va bo qua .z-focus-a', async () => {
+    const { scanDocument } = await import('./scanner.js');
+    document.body.innerHTML = `
+      <div class="z-div" style="padding-left:5px">a</div>
+      <div class="z-div" style="padding-left:5px">b</div>
+      <div class="z-div" style="padding-left:5px">c</div>
+      <button class="z-focus-a" style="height:1px;padding-left:5px"></button>`;
+    const rep = scanDocument(document, { enabledChecklistGroups: ['UI_03', 'UI_02'] });
+    const spacing = rep.issues.filter((i) => i.ruleId === 'spacing-off-grid' && i.property === 'padding-left');
+    expect(spacing).toHaveLength(1);
+    expect(spacing[0].evidence?.occurrences).toBe(3);
+    expect(rep.issues.some((i) => i.selector.includes('z-focus-a'))).toBe(false);
   });
 });

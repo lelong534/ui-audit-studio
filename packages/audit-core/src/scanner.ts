@@ -1,6 +1,7 @@
 import {
   compositeOver,
   contrastRatio,
+  isNeutralColor,
   parseCssColor,
   rgbToHex,
   suggestAccessibleForeground,
@@ -8,6 +9,7 @@ import {
 } from './color.js';
 import {
   isDisabledElement,
+  parsePrimaryFontFamily,
   runSprint2ChecklistRules,
   type ScannedElementContext,
 } from './checklist-rules.js';
@@ -23,6 +25,8 @@ import {
   type ChecklistGroupSummary,
   type FontUsageSummary,
   type IssueCategory,
+  type PageLayoutSignature,
+  type RegionRect,
   type Zk7DetectionInfo,
 } from './types.js';
 
@@ -140,6 +144,9 @@ function findNearestZkWidgetClass(el: Element, stopRoot: Document | Element): st
   return undefined;
 }
 
+/** Phan tu ky thuat cua ZK (anchor giu focus, mask, loading) - nguoi dung khong nhin thay nhu control. */
+const ZK_INTERNAL_SELECTOR = '.z-focus-a, .z-modal-mask, .z-apply-mask, .z-loading, .z-loading-indicator';
+
 function isIgnoredElement(el: Element, ignoreSelectors: string[]): boolean {
   for (const sel of ignoreSelectors) {
     if (!sel) continue;
@@ -221,12 +228,6 @@ function getEffectiveBackground(el: Element, win: Window): RgbaColor {
     acc = compositeOver(layers[i], acc);
   }
   return acc;
-}
-
-function parsePrimaryFontFamily(fontFamily: string): string {
-  if (!fontFamily) return '';
-  const first = fontFamily.split(',')[0] ?? '';
-  return first.replace(/^['"\s]+|['"\s]+$/g, '').trim();
 }
 
 function parseFontWeight(weight: string): number {
@@ -417,6 +418,136 @@ function buildChecklistSummary(issues: AuditIssue[]): ChecklistGroupSummary[] {
   });
 }
 
+function captureRegionRect(
+  scanRoot: Element,
+  selectors: string[],
+  win: Window,
+  ignoreSelectors: string[],
+  zk7Mode: boolean,
+): RegionRect | null {
+  let matchedEl: Element | null = null;
+
+  for (const sel of selectors) {
+    try {
+      if (
+        scanRoot.matches(sel) &&
+        !isIgnoredElement(scanRoot, ignoreSelectors) &&
+        isElementVisible(scanRoot, win)
+      ) {
+        matchedEl = scanRoot;
+        break;
+      }
+      const candidates = scanRoot.querySelectorAll(sel);
+      for (let i = 0; i < candidates.length; i++) {
+        const cand = candidates[i];
+        if (!isIgnoredElement(cand, ignoreSelectors) && isElementVisible(cand, win)) {
+          matchedEl = cand;
+          break;
+        }
+      }
+      if (matchedEl) break;
+    } catch {
+      // Ignore unsupported selector syntax (e.g. case-insensitive attribute selector in older engines)
+    }
+  }
+
+  if (!matchedEl) return null;
+
+  const style = win.getComputedStyle(matchedEl);
+  const rawRect = getElementRect(matchedEl, win);
+
+  let top = rawRect?.top ?? 0;
+  let left = rawRect?.left ?? 0;
+  let width = rawRect?.width ?? 0;
+  let height = rawRect?.height ?? 0;
+
+  // JSDOM fallback: getBoundingClientRect() returns all zeros unless mocked
+  if (width === 0 && height === 0) {
+    const cssHeight = parsePx(style.height) ?? parsePx(style.minHeight);
+    const cssWidth = parsePx(style.width) ?? parsePx(style.minWidth);
+    const cssTop = parsePx(style.top);
+    const cssLeft = parsePx(style.left);
+    if (cssHeight !== null) height = Math.round(cssHeight);
+    if (cssWidth !== null) width = Math.round(cssWidth);
+    if (cssTop !== null) top = Math.round(cssTop);
+    if (cssLeft !== null) left = Math.round(cssLeft);
+  }
+
+  return {
+    top,
+    left,
+    width,
+    height,
+    selector: buildCssSelector(matchedEl),
+    zkWidgetClass: zk7Mode ? findNearestZkWidgetClass(matchedEl, scanRoot) : undefined,
+  };
+}
+
+function captureLayoutSignature(
+  scanRoot: Element,
+  win: Window,
+  config: AuditRuleConfig,
+  fontUsage: FontUsageSummary[],
+  accentColorCounts: Map<string, number>,
+): PageLayoutSignature {
+  const header = captureRegionRect(
+    scanRoot,
+    ['header', '.z-north', '[role="banner"]'],
+    win,
+    config.ignoreSelectors,
+    config.zk7Mode,
+  );
+  const sidebar = captureRegionRect(
+    scanRoot,
+    ['aside', '.z-west', '[class*="sidebar"]', '[role="complementary"]'],
+    win,
+    config.ignoreSelectors,
+    config.zk7Mode,
+  );
+  const nav = captureRegionRect(
+    scanRoot,
+    ['nav', '.z-menubar', '.z-navbar', '[role="navigation"]'],
+    win,
+    config.ignoreSelectors,
+    config.zk7Mode,
+  );
+  const footer = captureRegionRect(
+    scanRoot,
+    ['footer', '.z-south', '[role="contentinfo"]'],
+    win,
+    config.ignoreSelectors,
+    config.zk7Mode,
+  );
+  const breadcrumb = captureRegionRect(
+    scanRoot,
+    ['[aria-label*="breadcrumb" i]', '[aria-label*="breadcrumb"]', '[class*="breadcrumb"]', '.z-breadcrumb'],
+    win,
+    config.ignoreSelectors,
+    config.zk7Mode,
+  );
+
+  const primaryFont = fontUsage[0]?.family;
+
+  const accentColors = Array.from(accentColorCounts.entries())
+    .filter(([hex]) => {
+      const parsed = parseCssColor(hex);
+      return parsed ? !isNeutralColor(parsed) : false;
+    })
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([hex]) => hex);
+
+  return {
+    header,
+    sidebar,
+    nav,
+    footer,
+    breadcrumb,
+    primaryFont,
+    accentColors,
+  };
+}
+
 export function scanDocument(
   root: Document | Element = document,
   partialConfig?: Partial<AuditRuleConfig>,
@@ -476,6 +607,7 @@ export function scanDocument(
     { family: string; count: number; allowed: boolean; sizes: Set<number> }
   >();
   const spacingOffendersMap = new Map<number, { value: number; count: number; nearest: number }>();
+  const spacingIssueByKey = new Map<string, AuditIssue>();
 
   const textColorCounts = new Map<string, number>();
   const bgColorCounts = new Map<string, number>();
@@ -488,6 +620,7 @@ export function scanDocument(
   for (const el of elements) {
     if (SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
     if (isIgnoredElement(el, config.ignoreSelectors)) continue;
+    if (config.zk7Mode && el.matches(ZK_INTERNAL_SELECTOR)) continue;
     if (!isElementVisible(el, win)) continue;
 
     totalElementsScanned++;
@@ -687,7 +820,16 @@ export function scanDocument(
           }
 
           const targetSel = zkWidgetClass ?? selector;
-          issues.push({
+          // Gom cung widget/selector + thuoc tinh + gia tri thanh 1 issue, dem so lan lap
+          const groupKey = `${targetSel}|${prop.kebab}|${px}`;
+          const existing = spacingIssueByKey.get(groupKey);
+          if (existing) {
+            const occurrences = Number(existing.evidence?.occurrences ?? 1) + 1;
+            existing.evidence = { ...existing.evidence, occurrences };
+            existing.message = `Thuộc tính ${prop.kebab} đang là ${px}px (${occurrences} phần tử), không thuộc hệ lưới ${config.spacingBaseUnit}px. Nên làm tròn về ${snap.nearest}px.`;
+            continue;
+          }
+          const spacingIssue: AuditIssue = {
             id: nextId('spacing'),
             category: 'spacing',
             severity: 'warning',
@@ -706,7 +848,10 @@ export function scanDocument(
             recommendedValue: `${snap.nearest}px`,
             fixSnippet: `${targetSel} {\n  ${prop.kebab}: ${snap.nearest}px;\n}`,
             rect,
-          });
+            evidence: { occurrences: 1 },
+          };
+          spacingIssueByKey.set(groupKey, spacingIssue);
+          issues.push(spacingIssue);
         }
       }
     }
@@ -832,6 +977,9 @@ export function scanDocument(
   );
 
   const checklistSummary = buildChecklistSummary(issues);
+  const layoutSignature = scanRoot
+    ? captureLayoutSignature(scanRoot, win, config, fontUsage, accentColorCounts)
+    : undefined;
 
   return {
     id: `audit-${Date.now()}`,
@@ -860,5 +1008,6 @@ export function scanDocument(
     brandEvidence,
     manualChecklist: [...MANUAL_CHECKLIST_ITEMS],
     issues,
+    layoutSignature,
   };
 }

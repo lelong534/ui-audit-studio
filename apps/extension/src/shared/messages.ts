@@ -1,6 +1,7 @@
 import type { AuditReport, AuditRuleConfig } from '@ui-audit/core';
 
 export const STORAGE_KEY_CONFIG = 'ui_audit_studio_config_v1';
+export const STORAGE_KEY_SESSION_PAGES = 'ui_audit_session_pages';
 
 export type ContentMessage =
   | { type: 'PING' }

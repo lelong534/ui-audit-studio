@@ -1830,3 +1830,556 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+
+/* =========================================================
+   SPRINT 3: MULTI-PAGE SESSION, CROSS-PAGE UI_06.3 & 3-SCREEN ZK 7 SANDBOX
+   ========================================================= */
+
+/* Sandbox 3-Screen Switcher Bar */
+.sandbox-screen-bar {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.sandbox-screen-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sandbox-screen-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.sandbox-screen-tab:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.sandbox-screen-tab.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.sandbox-screen-path {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.sandbox-screen-tab.active .sandbox-screen-path {
+  background: #dbeafe;
+  color: var(--accent);
+}
+
+.sandbox-scanned-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--sig-pass);
+  flex-shrink: 0;
+}
+
+/* ZK 7 Borderlayout (North Header + West Sidebar + Center) */
+.zk7-sandbox-root {
+  font-family: 'Plus Jakarta Sans', 'Inter', 'Segoe UI', Arial, sans-serif;
+}
+
+.zk7-sandbox-root .z-north {
+  height: 56px;
+  padding: 0 16px;
+  background: #0f172a;
+  color: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid #1e293b;
+}
+
+.zk7-sandbox-root .z-north.z-north-tall {
+  height: 74px; /* Intentional +18px height drift on Screen 2 -> triggers UI_06.3 error */
+}
+
+.zk7-sandbox-root .z-north-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.zk7-sandbox-root .z-north-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.zk7-sandbox-root .z-north-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.2;
+}
+
+.zk7-sandbox-root .z-north-sub {
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.2;
+}
+
+.zk7-sandbox-root .z-north-right .z-menubar-user {
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+.zk7-sandbox-root .z-layout-body {
+  display: flex;
+  align-items: stretch;
+  min-height: 420px;
+}
+
+.zk7-sandbox-root .z-west {
+  width: 200px;
+  flex-shrink: 0;
+  background: #f1f5f9;
+  border-right: 1px solid #cbd5e1;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.zk7-sandbox-root .z-west-heading {
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 4px 8px;
+}
+
+.zk7-sandbox-root .z-west-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.zk7-sandbox-root .z-west-item {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #334155;
+}
+
+.zk7-sandbox-root .z-west-item.active {
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-weight: 700;
+}
+
+.zk7-sandbox-root .z-center {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Screen 2 specific defects (before fix) */
+.zk7-sandbox-root .z-textbox-short {
+  height: 24px;
+}
+
+.zk7-sandbox-root .z-button-tall-mismatch {
+  height: 36px;
+}
+
+/* Screen 3 specific defects: Georgia serif font drift (UI_06.1 + UI_05.2) & crimson accent (UI_01.1) */
+.zk7-sandbox-root.zk7-screen-debt,
+.zk7-sandbox-root.zk7-screen-debt * {
+  font-family: 'Georgia', serif;
+}
+
+.zk7-sandbox-root .z-button-debt-accent {
+  background: #be123c;
+  border-color: #9f1239;
+  color: #ffffff;
+}
+
+.zk7-sandbox-root .z-debt-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 11px;
+}
+
+.zk7-sandbox-root .z-debt-kpi {
+  padding: 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #f8fafc;
+}
+
+.zk7-sandbox-root .z-debt-kpi-val {
+  margin-top: 4px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+/* Fix Applied Overrides for Sprint 3 Multi-Screen Layout */
+.zk7-sandbox-root.zk7-fix-applied .z-north,
+.zk7-sandbox-root.zk7-fix-applied .z-north.z-north-tall {
+  height: 56px !important;
+  padding: 0 16px !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-north-right .z-menubar-user {
+  color: #f8fafc !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-west {
+  width: 200px !important;
+  padding: 12px !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-west-heading {
+  color: #334155 !important;
+  padding: 4px 8px !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-west-item {
+  padding: 8px 12px !important;
+  font-size: 13px !important;
+  color: #0f172a !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-west-item.active {
+  background: #eff6ff !important;
+  color: #1d4ed8 !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-textbox-short {
+  height: 36px !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-button-tall-mismatch {
+  height: 36px !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-button-debt-accent {
+  background: #1d4ed8 !important;
+  border-color: #1d4ed8 !important;
+  color: #ffffff !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-debt-kpi-row {
+  gap: 12px !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-debt-kpi {
+  padding: 12px !important;
+}
+
+.zk7-sandbox-root.zk7-fix-applied .z-debt-kpi-val {
+  font-size: 16px !important;
+  color: #0f172a !important;
+}
+
+/* Multi-Page Session Breakdown Card (Left Inspector) */
+.session-pages-card {
+  padding: 12px 14px;
+}
+
+.session-pages-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.session-page-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.session-page-row {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.session-page-row:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-canvas);
+}
+
+.session-page-row.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.session-page-row-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.session-page-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-page-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-page-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.mini-grade {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.mini-zk-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+}
+
+.session-issue-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.session-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.session-remove-btn:hover {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+/* Cross-Page Consistency Card (UI_06.3 / UI_06.1 / UI_01.1) */
+.cross-page-card {
+  padding: 12px 14px;
+  border-color: #bae6fd;
+  background: linear-gradient(180deg, #f0f9ff 0%, #ffffff 48px);
+}
+
+.cross-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.cross-page-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0c4a6e;
+}
+
+.cross-page-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+}
+
+.cross-page-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cross-issue-item {
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+.cross-issue-item.sev-error {
+  border-left: 3px solid #dc2626;
+}
+
+.cross-issue-item.sev-warning {
+  border-left: 3px solid #0284c7;
+}
+
+.cross-issue-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.cross-sev-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.cross-sev-tag.err {
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid #fecaca;
+}
+
+.cross-sev-tag.warn {
+  background: #f0f9ff;
+  color: #0284c7;
+  border: 1px solid #bae6fd;
+}
+
+.cross-issue-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  margin-bottom: 3px;
+}
+
+.cross-issue-msg {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.cross-compare-box {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 6px;
+  word-break: break-word;
+}
+
+.cross-affected-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.cross-affected-chip {
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.cross-affected-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Page Origin Tag on Aggregated Issues */
+.page-origin-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  font-size: 10.5px;
+  font-weight: 600;
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Multi-Page Config Banner */
+.multipage-config-banner {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  color: #0c4a6e;
+  font-size: 12.5px;
+}

@@ -7,6 +7,7 @@ import {
   isNeutralColor,
   isRedDangerColor,
   parseCssColor,
+  relativeLuminance,
   rgbToHex,
   rgbToHsl,
   suggestAccessibleForeground,
@@ -79,10 +80,38 @@ function parseFontWeight(weight: string): number {
   return Number.isNaN(num) ? 400 : num;
 }
 
-function parsePrimaryFontFamily(fontFamily: string): string {
+/** Gop @font-face dat ten theo do dam ("Roboto-Bold", "Roboto SemiBold Italic") ve ho font goc "Roboto". */
+const FONT_WEIGHT_SUFFIX_RE =
+  /[-_\s]+(?:(thin|hairline|extralight|ultralight|light|regular|normal|book|medium|semibold|demibold|bold|extrabold|ultrabold|black|heavy)[-_\s]*)?(italic|oblique)?$/i;
+
+export function normalizeFontFamilyName(family: string): string {
+  const match = family.match(FONT_WEIGHT_SUFFIX_RE);
+  if (!match || (!match[1] && !match[2]) || match.index === undefined) return family;
+  return family.slice(0, match.index).trim() || family;
+}
+
+export function parsePrimaryFontFamily(fontFamily: string): string {
   if (!fontFamily) return '';
   const first = fontFamily.split(',')[0] ?? '';
-  return first.replace(/^['"\s]+|['"\s]+$/g, '').trim();
+  return normalizeFontFamilyName(first.replace(/^['"\s]+|['"\s]+$/g, '').trim());
+}
+
+/** Lop phu co chu dich (popup, modal, trang ZK xep chong, phan tu fixed) - chong len noi dung la dung thiet ke. */
+const OVERLAY_LAYER_SELECTOR =
+  '.z-page, .z-window-modal, .z-window-highlighted, .z-window-overlapped, .z-window-popup, .z-popup, .z-notification, [role="dialog"]';
+
+function isOverlayLayer(item: ScannedElementContext): boolean {
+  return item.style.position === 'fixed' || item.el.matches(OVERLAY_LAYER_SELECTOR);
+}
+
+/** Hang header/footer "faker" an cua listbox/grid ZK chi de canh cot. */
+const ZK_FAKER_ID_RE = /-(hd|bd|ft)faker$/;
+
+/** 2 phan cua cung 1 widget ZK (VD combobox "<uuid>-real" va "<uuid>-btn") duoc ZK xep chong co chu dich. */
+function isSameZkWidgetPart(a: Element, b: Element): boolean {
+  if (ZK_FAKER_ID_RE.test(a.id) || ZK_FAKER_ID_RE.test(b.id)) return true;
+  const uuidA = a.id.split('-')[0];
+  return Boolean(uuidA) && a.id.includes('-') && b.id.includes('-') && uuidA === b.id.split('-')[0];
 }
 
 export function isDisabledElement(el: Element, stopRoot?: Document | Element): boolean {
@@ -558,7 +587,8 @@ export function runSprint2ChecklistRules(ctx: Sprint2RuleContext): BrandEvidence
         fixSnippet: `<link rel="icon" type="image/png" href="/favicon.png" />`,
         evidence: { hasFavicon: false, hasAppleTouchIcon: Boolean(appleTouchHref) },
       });
-    } else if (!appleTouchHref) {
+    } else if (!appleTouchHref && productType !== 'management-app') {
+      // App quan ly noi bo chay tren desktop khong can launcher icon cho iOS
       issues.push({
         id: nextId('brand'),
         category: 'brand',
@@ -1051,7 +1081,9 @@ export function runSprint2ChecklistRules(ctx: Sprint2RuleContext): BrandEvidence
     if (enabledGroups.has('UI_04') && tagName === 'a' && directText.length > 0 && parsedFg && !disabled) {
       const dec = (style.textDecorationLine || style.textDecoration || '').toLowerCase();
       const hasUnderline = dec.includes('underline');
-      if (!hasUnderline && colorDistance(parsedFg, primaryBodyTextColor) < 25) {
+      // Link chu sang tren nen toi (thanh menu/header) la dieu huong co chu dich, khong phai text-link trong noi dung
+      const onDarkBar = relativeLuminance(effectiveBg) < 0.2;
+      if (!hasUnderline && !onDarkBar && colorDistance(parsedFg, primaryBodyTextColor) < 25) {
         issues.push({
           id: nextId('color'),
           category: 'color',
@@ -1668,6 +1700,7 @@ export function runSprint2ChecklistRules(ctx: Sprint2RuleContext): BrandEvidence
           const a = siblings[i];
           const b = siblings[j];
           if (!a.rect || !b.rect) continue;
+          if (isOverlayLayer(a) || isOverlayLayer(b) || isSameZkWidgetPart(a.el, b.el)) continue;
           const overlapX = Math.min(a.rect.left + a.rect.width, b.rect.left + b.rect.width) - Math.max(a.rect.left, b.rect.left);
           const overlapY = Math.min(a.rect.top + a.rect.height, b.rect.top + b.rect.height) - Math.max(a.rect.top, b.rect.top);
           if (overlapX > 4 && overlapY > 4) {
@@ -2046,8 +2079,9 @@ export function runSprint2ChecklistRules(ctx: Sprint2RuleContext): BrandEvidence
 
         const bg = parseCssColor(sc.style.backgroundColor);
         const fg = parseCssColor(sc.style.color);
+        // Nen pastel (L > 85%) la chip/tag loc, khong phai nut Primary dac
         const isFilledProminent =
-          Boolean(bg && bg.a >= 0.8 && !isNeutralColor(bg) && !isRedDangerColor(bg)) &&
+          Boolean(bg && bg.a >= 0.8 && !isNeutralColor(bg) && !isRedDangerColor(bg) && rgbToHsl(bg).l <= 85) &&
           Boolean(fg && contrastRatio(fg, bg!) >= 3.0);
 
         if (isFilledProminent) {

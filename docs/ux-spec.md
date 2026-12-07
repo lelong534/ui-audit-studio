@@ -460,3 +460,204 @@ Giữ nguyên triết lý **1 file HTML duy nhất, tự chứa 100% CSS + JS, k
    - Chuẩn in `@media print` khổ A4 giữ nguyên màu badge/swatch và kết quả checklist đã tick, không vỡ trang (`break-inside: avoid`).
 5. **Chất lượng kỹ thuật & Zero-regression:**
    - Toàn bộ workspace (`audit-core`, `extension`, `dashboard`) vượt qua `tsc --noEmit`, toàn bộ unit test (Sprint 1 + Sprint 2) và build production không có lỗi.
+
+---
+
+# Đặc tả Sản phẩm & UX — Sprint 3: Bỏ giới hạn 1 trang (Phiên kiểm định Đa trang & Đối chiếu chéo `UI_06.3`)
+
+Phần này mở rộng **UI Audit Studio** từ kiểm định đơn lẻ 1 màn hình sang **Phiên kiểm định Đa trang (Multi-Page Audit Session)** không giới hạn số lượng màn hình, kích hoạt đầy đủ cơ chế **đối chiếu chéo liên trang (`UI_06.3`, `UI_06.1`, `UI_01.1`)**, giữ nguyên 100% tính tương thích ngược với Sprint 1 & Sprint 2, chạy **100% Local / Intranet (Zero Cloud Dependency)** và hỗ trợ chuyên sâu **ZK 7 Framework (`.z-*`)**.
+
+---
+
+## 11. Phiên kiểm định Đa trang (Multi-Page Audit Session — Không giới hạn số trang)
+
+- **Luồng quét liên tiếp không giới hạn (`Trang 1 → Trang 2 → ... → Trang N`):**
+  - Người dùng duyệt qua từng màn hình nghiệp vụ (ví dụ: *Danh sách Hợp đồng* → *Tạo mới Khách hàng* → *Báo cáo Công nợ*) và bấm **Quét trang hiện tại** trên từng trang.
+  - Mỗi URL (chuẩn hóa `origin + pathname`, giữ query phân biệt màn hình nếu cần) được lưu thành 1 `AuditReport` riêng trong phiên hiện tại.
+  - **Chống trùng lặp tự động (Upsert theo URL):** Nếu người dùng quét lại một URL đã tồn tại trong phiên (ví dụ sau khi Dev vừa sửa CSS và reload), hệ thống **cập nhật đè** `AuditReport` của URL đó và cập nhật `updatedAt`, không tạo bản ghi trùng lặp.
+- **Lưu trữ bền vững 100% cục bộ:**
+  - **Chrome Extension:** Lưu phiên đa trang vào `chrome.storage.local` (tự khôi phục khi đóng/mở lại Popup hoặc chuyển tab trên Side Panel).
+  - **Web Dashboard:** Lưu trong state phiên làm việc + hỗ trợ **Nhập JSON phiên từ Extension** (và xuất JSON để lưu trữ/chia sẻ nội bộ).
+- **Bảo mật MV3 tuyệt đối (Không thêm `<all_urls>`):**
+  - Chrome Extension giữ nguyên đúng 4 quyền tối thiểu: `activeTab`, `scripting`, `storage`, `sidePanel`.
+  - Tiếp tục nạp `content.js` on-demand qua `chrome.scripting.executeScript` khi người dùng chủ động bấm Quét trên từng trang → hoạt động mượt trên `localhost`, mạng intranet và các ứng dụng ZK 7 nằm sau màn hình đăng nhập mà không cần quyền đọc toàn bộ web.
+
+---
+
+## 12. Data Contract cho `audit-core` (Multi-Page & Đối chiếu chéo `UI_06.3`)
+
+Mọi kiểu dữ liệu và hàm mới được export từ `packages/audit-core`, tương thích ngược 100% với `AuditReport`, `BrandProfile`, `ChecklistGroup` (`UI_01` → `UI_08`) và 37 mã `UI_01.1..UI_08.4` của Sprint 1–2:
+
+```ts
+export interface RegionRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  selector?: string;
+  zkWidgetClass?: string; // vd: '.z-north', '.z-west', '.z-menubar', '.z-south'
+}
+
+export interface PageLayoutSignature {
+  header?: RegionRect | null;     // <header>, [role="banner"], .z-north
+  sidebar?: RegionRect | null;    // <aside>, .sidebar, .z-west
+  nav?: RegionRect | null;        // <nav>, .z-menubar, .z-navbar
+  footer?: RegionRect | null;     // <footer>, [role="contentinfo"], .z-south
+  breadcrumb?: RegionRect | null; // [aria-label*="breadcrumb"], .breadcrumb, .z-breadcrumb
+  primaryFont?: string;           // Font chủ đạo đo được trên trang (phục vụ đối chiếu UI_06.1)
+  accentColors?: string[];        // Danh sách màu nhấn/CTA chính trên trang (phục vụ UI_01.1)
+}
+
+// Bổ sung optional trên AuditReport (tương thích ngược hoàn toàn)
+export interface AuditReportSprint3Extension {
+  layoutSignature?: PageLayoutSignature;
+}
+
+export interface CrossPageIssue {
+  id: string;
+  checklistGroup: ChecklistGroup;      // 'UI_06' | 'UI_01'
+  checklistCode: 'UI_06.3' | 'UI_06.1' | 'UI_01.1';
+  verificationMode: 'auto' | 'semi-auto';
+  severity: 'error' | 'warning';
+  region?: 'header' | 'sidebar' | 'nav' | 'footer' | 'breadcrumb' | 'typography' | 'brand-color';
+  title: string;                       // Tiêu đề tiếng Việt ngắn gọn
+  message: string;                     // Mô tả cụ thể chênh lệch giữa các trang
+  expected: string;                    // Giá trị chuẩn (baseline của đa số trang / trang đầu)
+  actual: string;                      // Giá trị sai lệch ghi nhận được
+  suggestion: string;                  // Gợi ý đồng bộ CSS / template ZK 7
+  affectedPages: Array<{
+    url: string;
+    title: string;
+    detail: string;                    // vd: 'height: 72px (lệch +16px)' hoặc 'Thiếu sidebar'
+  }>;
+}
+
+export interface PerPageStat {
+  url: string;
+  title: string;
+  scannedAt: string;
+  score: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  totalIssues: number;
+  errorCount: number;
+  warningCount: number;
+  isZk7: boolean;
+}
+
+export interface MultiPageAuditSummary {
+  averageScore: number;                // Trung bình điểm 0–100 (có trừ nhẹ nếu có lỗi CrossPage error)
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  totalPages: number;
+  totalIssues: number;                 // Tổng lỗi từng trang + crossPageIssues.length
+  totalCrossPageIssues: number;
+  checklistSummary: ChecklistGroupSummary[]; // Luôn đủ 8 nhóm UI_01..UI_08 gộp toàn phiên
+  perPageStats: PerPageStat[];
+}
+
+export interface MultiPageAuditReport {
+  id: string;
+  sessionName: string;
+  createdAt: string;
+  updatedAt: string;
+  brandProfile?: BrandProfile;
+  pages: AuditReport[];
+  crossPageIssues: CrossPageIssue[];
+  summary: MultiPageAuditSummary;
+}
+```
+
+### Quy tắc Đối chiếu chéo (Cross-Page Detection Rules)
+Khi `pages.length >= 2`, `aggregateMultiPageReport` tự động thực hiện 3 phép đối chiếu chéo:
+1. **`UI_06.3` — Lệch vị trí / kích thước hoặc thiếu vùng cố định (`header`, `sidebar`, `nav`, `footer`, `breadcrumb`):**
+   - Chọn giá trị phổ biến nhất (hoặc trang đầu tiên có vùng đó) làm mốc chuẩn (`baseline`).
+   - Nếu một trang bị **lệch `height`, `top`, `left` hoặc `width` (với `sidebar`) lớn hơn `8px`** so với mốc chuẩn → phát sinh `CrossPageIssue` mã `UI_06.3` (`severity: 'warning'` nếu lệch `9px–16px`, `'error'` nếu lệch `> 16px`).
+   - Nếu đa số trang (hoặc ít nhất 1 trang) có `header` hoặc `sidebar` nhưng một trang khác **mất hẳn vùng đó** (`null`) → phát sinh `CrossPageIssue` mã `UI_06.3` (`severity: 'error'`).
+2. **`UI_06.1` — Lệch họ Font chủ đạo giữa các trang:**
+   - Nếu `layoutSignature.primaryFont` (đã chuẩn hóa lowercase) giữa các trang trong cùng phiên không đồng nhất → phát sinh `CrossPageIssue` mã `UI_06.1` (`severity: 'warning'`).
+3. **`UI_01.1` — Lệch màu nhấn / màu thương hiệu giữa các trang:**
+   - Nếu `layoutSignature.accentColors` của một trang dùng màu CTA/nhấn khác hẳn bộ màu của các trang còn lại (hoặc lệch khỏi `BrandProfile.brandColors`) → phát sinh `CrossPageIssue` mã `UI_01.1` (`severity: 'warning'`).
+
+### Các hàm Core bắt buộc (`packages/audit-core`)
+- `aggregateMultiPageReport(pages: AuditReport[], sessionName?: string): MultiPageAuditReport`: Gộp danh sách `AuditReport`, chạy bộ đối chiếu chéo `UI_06.3` / `UI_06.1` / `UI_01.1`, tổng hợp `checklistSummary` 8 nhóm và `perPageStats`.
+- `exportMultiPageConfigs(multiReport: MultiPageAuditReport)`: Gộp và khử trùng lặp các quy tắc sửa lỗi `.z-*` / CSS selector trên toàn bộ `N` trang để xuất đủ 4 file chuẩn 1-click (`_zkvariables.less`, `zk-audit-override.css`, `tokens.css`, `tokens.json`).
+- `generateMultiPageHtmlReport(multiReport: MultiPageAuditReport): string`: Sinh file Báo cáo Đa trang HTML/PDF tự chứa 100% (inline CSS + JS lọc kép + `@media print` A4).
+
+---
+
+## 13. Nâng cấp UX trên 3 Màn hình (Sprint 3)
+
+### 13.1. Màn 1 — Chrome Extension (`Popup 420px` & `Side Panel`)
+
+```text
++--------------------------------------------------+
+| Điểm UI: 74/100 (C) | WCAG: 5 | Font: 4 | Spc: 7 |
++--------------------------------------------------+
+| Phiên đa trang (3 trang)   [+ Phiên mới]         |
+| [Tổng hợp (3)] [Trang 1 (x)] [Trang 2 (x)] [...] |
++--------------------------------------------------+
+| [ Lỗi ]   [ Xuất Config ]   [ Báo cáo & Cài đặt ]|
++--------------------------------------------------+
+```
+
+- **Thanh Phiên đa trang (`N trang`) ngay dưới Score Strip:**
+  - Hiển thị pill **`Tổng hợp (N trang)`** ở đầu tiên, theo sau là các pill tên trang ngắn gọn (tooltip hiện URL đầy đủ) kèm nút `×` nhỏ để **xóa 1 trang** khỏi phiên, và nút **Phiên mới** (có xác nhận nhanh tránh mất dữ liệu nhầm).
+  - Khi chọn 1 trang cụ thể: giao diện hoạt động y như Sprint 1–2 (cho phép click lỗi để cuộn & highlight trong Shadow DOM `#ui-audit-overlay-root` nếu tab đang mở khớp URL).
+  - Khi chọn **`Tổng hợp (N trang)`**: Score Strip hiển thị **Điểm trung bình toàn phiên**, danh sách lỗi ưu tiên hiển thị khối **Lỗi Đối chiếu chéo (`UI_06.3`, `UI_06.1`, `UI_01.1`)** ở trên cùng, sau đó là danh sách lỗi gộp gắn nhãn nguồn trang.
+- **Tab 2 — Xuất Config:** Khi đang ở chế độ đa trang (`pages.length >= 2`), cung cấp nút chuyển/mặc định xuất **Config gộp toàn phiên (`N trang`)** bằng `exportMultiPageConfigs` (vẫn hỗ trợ Sao chép & Tải từng file `_zkvariables.less`, `zk-audit-override.css`, `tokens.css`, `tokens.json`).
+- **Tab 3 — Báo cáo & Cài đặt:**
+  - Nút chính: **Tải Báo cáo Đa trang HTML/PDF (`N trang`)** (gọi `generateMultiPageHtmlReport`).
+  - Nút phụ: **Xuất JSON phiên (Mở trên Dashboard)** — tải file `.json` chuẩn `MultiPageAuditReport` để người dùng nhập trực tiếp vào Web Dashboard.
+
+### 13.2. Màn 2 — Web Dashboard (Precision Editorial Studio)
+
+- **Thanh chọn 3 Màn hình ZK 7 Sandbox (Cột phải):**
+  - Cho phép chuyển đổi tức thì giữa 3 màn hình nghiệp vụ ZK 7 thật có chủ đích cài đặt cả lỗi đơn trang lẫn lỗi đối chiếu chéo `UI_06.3`:
+    1. **`Danh sách Hợp đồng`** (Header `56px`, Sidebar `220px`, font chuẩn + bảng `.z-listbox` / `.z-paging`).
+    2. **`Tạo mới Khách hàng`** (Cố tình cài **Header cao `74px` lệch `+18px`** để kích hoạt `UI_06.3`, kèm form `.z-window` / `.z-textbox` / `.z-button` có lỗi tương phản & chiều cao).
+    3. **`Báo cáo Công nợ`** (Cố tình cài **mất Sidebar** và **lệch màu nhấn/font chủ đạo** để kích hoạt đồng thời `UI_06.3`, `UI_06.1`, `UI_01.1`).
+- **Thanh hành động Phiên đa trang (Top Bar / Đầu cột trái):**
+  - Nút CTA **Quét toàn bộ (3 trang)**: tự động lần lượt quét cả 3 màn hình Sandbox ZK 7, gom thành `MultiPageAuditReport` qua `aggregateMultiPageReport` trong `< 1s` hoàn toàn cục bộ.
+  - Nút **Nhập JSON từ Extension**: mở file `.json` xuất từ Chrome Extension (hỗ trợ cả `MultiPageAuditReport` lẫn mảng `AuditReport[]` từ ứng dụng nội bộ thật) để phân tích, xem đối chiếu chéo và xuất báo cáo ngay trên Dashboard.
+- **Khu vực kết quả Đa trang (Tab 1):**
+  - **Bảng điểm từng trang:** Liệt kê từng màn hình (`Tên trang`, `Điểm`, `Xếp loại`, `Số lỗi`, badge `ZK 7`), click dòng để chuyển nhanh sang xem chi tiết trang đó.
+  - **Khối Lỗi Đối chiếu chéo (`UI_06.3` / `UI_06.1` / `UI_01.1`):** Nổi bật với màu tín hiệu Sky `#0284C7` / Crimson `#DC2626`, chỉ rõ vùng bị lệch (`header`, `sidebar`...), giá trị chuẩn vs giá trị thực tế và danh sách các trang bị ảnh hưởng.
+- **Tab 2 & Tab 3:**
+  - Tab 2 tự động xuất **Config gộp toàn phiên** (`exportMultiPageConfigs`) khi đang ở chế độ đa trang.
+  - Tab 3 xem trước trực tiếp (iframe `srcDoc`) **Báo cáo Đa trang HTML/PDF**, kèm nút **Tải Báo cáo HTML** và **Mở cửa sổ In / Lưu PDF**.
+
+### 13.3. Màn 3 — Báo cáo Đa trang HTML/PDF độc lập (`generateMultiPageHtmlReport`)
+
+Giữ nguyên chuẩn **Precision Editorial Studio**, tự chứa 100% CSS + JS (không gọi mạng ngoài), cấu trúc gồm 6 khối theo thứ tự đọc của PM/Khách hàng:
+1. **Header & Executive Summary Toàn phiên:** Tên phiên, ngày lập, số trang đã quét (`N trang`), **Điểm trung bình toàn phiên (`0–100`) & Xếp loại (`A–F`)**, tóm tắt điều hành tiếng Việt dễ hiểu, nút **In / Lưu PDF**.
+2. **Bảng tổng quan từng trang (`perPageStats`):** Các cột `STT`, `Tên màn hình & URL`, `Nền tảng (ZK 7)`, `Điểm UI`, `Xếp loại`, `Tổng lỗi` (click dòng trên trình duyệt để lọc nhanh danh sách lỗi theo trang đó).
+3. **Bảng Checklist `UI_01 → UI_08` gộp toàn phiên:** 8 dòng tiêu chí cộng dồn `Lỗi Tự động`, `Cần QA duyệt`, `Thủ công` và `Trạng thái` của cả `N` trang.
+4. **Khối Đối chiếu chéo Liên trang (`UI_06.3`, `UI_06.1`, `UI_01.1`):** Liệt kê từng sai lệch giữa các màn hình (vd: *Header lệch +18px tại Tạo mới Khách hàng*, *Thiếu Sidebar tại Báo cáo Công nợ*) kèm bảng so sánh `Mốc chuẩn` vs `Trang sai lệch` và gợi ý đồng bộ cho Dev.
+5. **Danh sách lỗi chi tiết với Bộ lọc kép tương tác:**
+   - **Lọc theo Trang:** `[Tất cả trang] [Trang 1] [Trang 2] ... [Trang N]`
+   - **Lọc theo Nhóm tiêu chí:** `[Tất cả nhóm] [UI_01] ... [UI_08]`
+   - Kết hợp đồng thời 2 bộ lọc (AND) bằng inline JS, hiển thị bộ đếm *"Đang hiển thị X / Y lỗi"*, giữ nguyên swatch màu WCAG Trước → Sau và badge `.z-*`.
+6. **Khối Bằng chứng Thương hiệu (`BrandEvidence` gộp) & Checklist Thủ công tương tác (5 mục `UI_01.7`, `UI_02.3`, `UI_03.3`, `UI_08.2`, `UI_08.3`):** QA tick `Đạt` / `Không đạt` / `N/A` và ghi chú trực tiếp trước khi in.
+- **Chuẩn in `@media print` khổ A4:** `@page { size: A4; margin: 14mm; }`, `print-color-adjust: exact; -webkit-print-color-adjust: exact;`, `break-inside: avoid` trên từng bảng/thẻ lỗi/khối đối chiếu chéo, ẩn thanh bộ lọc kép và nút In khi lưu PDF.
+
+---
+
+## 14. Tiêu chí nghiệm thu UX & QA — Sprint 3 (Acceptance Criteria)
+
+`qa-evaluator` sử dụng danh sách sau để chấm **PASS / FAIL** cuối Sprint 3 (bên cạnh toàn bộ tiêu chí Sprint 1 & Sprint 2 không được hồi quy):
+
+1. **Core Đa trang & Đối chiếu chéo (`packages/audit-core`):**
+   - `AuditReport` ghi nhận chính xác `layoutSignature` (`header`, `sidebar`, `nav`, `footer`, `breadcrumb`, `primaryFont`, `accentColors`) khi quét DOM.
+   - `aggregateMultiPageReport` phát hiện chính xác lỗi **`UI_06.3`** (lệch chiều cao/vị trí `> 8px` hoặc thiếu vùng cố định giữa các trang), **`UI_06.1`** (lệch font chủ đạo giữa các trang), và **`UI_01.1`** (lệch màu nhấn giữa các trang), trả về đủ `summary` (`averageScore`, `grade`, `totalPages`, `totalIssues`, `checklistSummary` 8 nhóm, `perPageStats`).
+   - `exportMultiPageConfigs` gộp & khử trùng lặp quy tắc sửa lỗi `.z-*` từ nhiều trang thành đủ 4 file config hợp lệ.
+   - `generateMultiPageHtmlReport` sinh file HTML tự chứa 100%, có đủ 6 khối đặc tả, bộ lọc kép (Trang + Nhóm `UI_01..UI_08`), Checklist Thủ công tương tác và `@media print` A4.
+   - Unit test PASS đầy đủ cho toàn bộ luồng đa trang & đối chiếu chéo.
+2. **Chrome Extension MV3 (`apps/extension`):**
+   - `manifest.json` giữ nguyên quyền tối thiểu (`activeTab`, `scripting`, `storage`, `sidePanel`; **tuyệt đối không thêm `<all_urls>`**) và Shadow DOM `#ui-audit-overlay-root` (`data-ui-audit-ignore="true"`).
+   - Quét liên tiếp nhiều trang được lưu bền vững vào `chrome.storage.local` (quét lại cùng URL sẽ cập nhật thay vì tạo bản ghi trùng).
+   - Thanh **Phiên đa trang (`N trang`)** hoạt động đầy đủ: chuyển xem từng trang / `Tổng hợp (N trang)`, xóa 1 trang, bắt đầu phiên mới, xuất Config gộp toàn phiên, tải Báo cáo HTML/PDF tổng hợp `N` trang và xuất JSON phiên.
+3. **Web Dashboard & 3 Màn hình ZK 7 Sandbox (`apps/dashboard`):**
+   - Chuyển đổi mượt giữa 3 màn hình ZK 7 Sandbox (`Danh sách Hợp đồng`, `Tạo mới Khách hàng`, `Báo cáo Công nợ`).
+   - Nút **Quét toàn bộ (3 trang)** tạo ra `MultiPageAuditReport` 3 trang và phát hiện được ít nhất lỗi đối chiếu chéo **`UI_06.3`**.
+   - Nút **Nhập JSON từ Extension** nạp được file JSON phiên đa trang, hiển thị bảng điểm từng trang, lỗi đối chiếu chéo và xem trước được Báo cáo Đa trang HTML/PDF.
+4. **Chất lượng Build, TypeScript & 100% Local:**
+   - Toàn bộ workspace (`audit-core`, `extension`, `dashboard`) vượt qua `tsc --noEmit`, toàn bộ unit test (Sprint 1 + Sprint 2 + Sprint 3) và build production không lỗi; không phát sinh bất kỳ phụ thuộc cloud/network ngoài nào.

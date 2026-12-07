@@ -1,20 +1,29 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_AUDIT_CONFIG,
+  aggregateMultiPageReport,
+  normalizePageUrl,
   scanDocument,
+  upsertPageReport,
   type AuditReport,
   type AuditRuleConfig,
+  type MultiPageAuditReport,
 } from '@ui-audit/core';
 import {
   CheckCircle2,
   Chrome,
   Code2,
   FileText,
+  Layers,
   RotateCcw,
   ScanSearch,
   Upload,
 } from 'lucide-react';
-import { Zk7Sandbox } from './components/Zk7Sandbox';
+import {
+  SANDBOX_SCREENS,
+  Zk7Sandbox,
+  type SandboxScreenId,
+} from './components/Zk7Sandbox';
 import { IssueInspector } from './components/IssueInspector';
 import { ConfigStudio } from './components/ConfigStudio';
 import { ReportPreview } from './components/ReportPreview';
@@ -22,18 +31,40 @@ import { ExtensionGuide } from './components/ExtensionGuide';
 
 type ActiveTab = 'audit' | 'config' | 'report' | 'extension';
 
+function waitTwoFrames(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => resolve());
+    });
+  });
+}
+
+function isValidAuditReport(value: unknown): value is AuditReport {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return Boolean(obj.summary && Array.isArray(obj.issues) && typeof obj.url === 'string');
+}
+
 export const App: React.FC = () => {
   const sandboxRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const scanSequenceRef = useRef(0);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('audit');
+  const [activeScreen, setActiveScreen] = useState<SandboxScreenId>('contracts');
   const [config, setConfig] = useState<AuditRuleConfig>(DEFAULT_AUDIT_CONFIG);
   const [fixApplied, setFixApplied] = useState(false);
-  const [report, setReport] = useState<AuditReport | null>(null);
+
+  // Multi-page session state (unlimited pages)
+  const [sessionPages, setSessionPages] = useState<AuditReport[]>([]);
+  const [activeView, setActiveView] = useState<'all' | string>('all');
+  const [isImportedSession, setIsImportedSession] = useState(false);
+  const [importedSessionName, setImportedSessionName] = useState<string | undefined>(undefined);
+  const [isScanningAll, setIsScanningAll] = useState(false);
+
   const [baselineScore, setBaselineScore] = useState<number | null>(null);
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
-  const [importedReport, setImportedReport] = useState<AuditReport | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((message: string) => {
@@ -43,82 +74,282 @@ export const App: React.FC = () => {
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-    }, 2500);
+    }, 3000);
   }, []);
 
-  const runSandboxScan = useCallback(
-    (overrideConfig?: AuditRuleConfig, nextFixState?: boolean) => {
+  const multiReport: MultiPageAuditReport | null = useMemo(() => {
+    if (sessionPages.length === 0) return null;
+    const defaultName =
+      importedSessionName ??
+      (sessionPages.length > 1
+        ? `Phiên kiểm định ZK 7 (${sessionPages.length} trang)`
+        : sessionPages[0].pageTitle);
+    return aggregateMultiPageReport(sessionPages, defaultName);
+  }, [sessionPages, importedSessionName]);
+
+  const activeSingleReport: AuditReport | null = useMemo(() => {
+    if (sessionPages.length === 0) return null;
+    if (activeView === 'all') return sessionPages[0];
+    return sessionPages.find((p) => normalizePageUrl(p.url) === activeView) ?? sessionPages[0];
+  }, [sessionPages, activeView]);
+
+  const scanCurrentDomForScreen = useCallback(
+    (screenId: SandboxScreenId, overrideConfig?: AuditRuleConfig): AuditReport | null => {
       const rootEl = sandboxRef.current;
-      if (!rootEl) return;
+      if (!rootEl) return null;
 
+      const screenMeta =
+        SANDBOX_SCREENS.find((s) => s.id === screenId) ?? SANDBOX_SCREENS[0];
       const activeCfg = overrideConfig ?? config;
-      const isFixed = nextFixState ?? fixApplied;
-
       const scanned = scanDocument(rootEl, activeCfg);
-      const patchedReport: AuditReport = {
+
+      return {
         ...scanned,
-        url: 'https://erp.internal/zk7/orders-sandbox',
-        pageTitle: isFixed
-          ? 'ZK 7 Enterprise ERP — Đã áp dụng Override Fix'
-          : 'ZK 7 Enterprise ERP — Bản mô phỏng gốc',
+        url: screenMeta.url,
+        pageTitle: screenMeta.title,
       };
-
-      setReport(patchedReport);
-      if (!isFixed) {
-        setBaselineScore(patchedReport.summary.score);
-      }
-
-      if (patchedReport.issues.length > 0) {
-        setSelectedIssueId((prev) =>
-          patchedReport.issues.some((i) => i.id === prev) ? prev : patchedReport.issues[0].id,
-        );
-      } else {
-        setSelectedIssueId(null);
-      }
     },
-    [config, fixApplied],
+    [config],
   );
 
-  // Auto-scan sandbox on initial mount and whenever fixApplied or config changes
-  useEffect(() => {
-    if (importedReport) return;
-    if (activeTab !== 'audit' && report) return;
+  // Scan all 3 ZK 7 Sandbox screens sequentially into sessionPages
+  const runScanAllSandboxScreens = useCallback(
+    async (
+      overrideConfig?: AuditRuleConfig,
+      isFixedState?: boolean,
+      silent?: boolean,
+    ) => {
+      const seq = ++scanSequenceRef.current;
+      setIsImportedSession(false);
+      setImportedSessionName(undefined);
+      setIsScanningAll(true);
+      setActiveTab('audit');
 
+      await waitTwoFrames();
+
+      let collected: AuditReport[] = [];
+      for (const screen of SANDBOX_SCREENS) {
+        if (seq !== scanSequenceRef.current) return;
+        setActiveScreen(screen.id);
+        await waitTwoFrames();
+
+        if (seq !== scanSequenceRef.current) return;
+        const pageReport = scanCurrentDomForScreen(screen.id, overrideConfig);
+        if (pageReport) {
+          collected = upsertPageReport(collected, pageReport);
+        }
+      }
+
+      if (seq !== scanSequenceRef.current) return;
+
+      setActiveScreen('contracts');
+      setSessionPages(collected);
+      setActiveView(collected.length > 1 ? 'all' : normalizePageUrl(collected[0]?.url ?? ''));
+      setIsScanningAll(false);
+
+      if (collected.length > 0) {
+        const agg = aggregateMultiPageReport(collected);
+        const fixed = isFixedState ?? fixApplied;
+        if (!fixed) {
+          setBaselineScore(agg.summary.averageScore);
+        }
+        const firstIssue = collected.find((p) => p.issues.length > 0)?.issues[0]?.id ?? null;
+        setSelectedIssueId(firstIssue);
+
+        if (!silent) {
+          showToast(
+            `Đã quét ${collected.length} trang · Điểm TB ${agg.summary.averageScore}/100 · ${agg.crossPageIssues.length} lỗi đối chiếu chéo`,
+          );
+        }
+      }
+    },
+    [fixApplied, scanCurrentDomForScreen, showToast],
+  );
+
+  // Scan the currently active Sandbox screen and upsert into sessionPages
+  const handleScanCurrentPage = useCallback(async () => {
+    setIsImportedSession(false);
+    setImportedSessionName(undefined);
+    if (activeTab !== 'audit') {
+      setActiveTab('audit');
+      await waitTwoFrames();
+    } else {
+      await waitTwoFrames();
+    }
+
+    const pageReport = scanCurrentDomForScreen(activeScreen);
+    if (!pageReport) return;
+
+    setSessionPages((prev) => {
+      const base = isImportedSession ? [] : prev;
+      const next = upsertPageReport(base, pageReport);
+      if (!fixApplied) {
+        const agg = aggregateMultiPageReport(next);
+        setBaselineScore(agg.summary.averageScore);
+      }
+      return next;
+    });
+
+    const normUrl = normalizePageUrl(pageReport.url);
+    setActiveView((prev) => (prev === 'all' && sessionPages.length >= 1 ? 'all' : normUrl));
+    setSelectedIssueId(pageReport.issues[0]?.id ?? null);
+    showToast(`Đã quét "${pageReport.pageTitle}" (${pageReport.summary.score}/100)`);
+  }, [
+    activeScreen,
+    activeTab,
+    fixApplied,
+    isImportedSession,
+    scanCurrentDomForScreen,
+    sessionPages.length,
+    showToast,
+  ]);
+
+  // Initial mount scan of screen 1
+  const didInitRef = useRef(false);
+  useEffect(() => {
+    if (didInitRef.current) return;
+    didInitRef.current = true;
     const raf = requestAnimationFrame(() => {
-      runSandboxScan();
+      const initial = scanCurrentDomForScreen('contracts');
+      if (initial) {
+        setSessionPages([initial]);
+        setActiveView(normalizePageUrl(initial.url));
+        setBaselineScore(initial.summary.score);
+        setSelectedIssueId(initial.issues[0]?.id ?? null);
+      }
     });
     return () => cancelAnimationFrame(raf);
-  }, [fixApplied, config, importedReport, activeTab, runSandboxScan]);
+  }, [scanCurrentDomForScreen]);
 
+  // Re-scan when fixApplied toggles in live Sandbox mode
   const handleToggleFix = () => {
-    if (importedReport) return;
-    const next = !fixApplied;
-    setFixApplied(next);
-    showToast(
-      next
-        ? 'Đã bật ZK 7 Override Fix — Đang quét lại Sandbox...'
-        : 'Đã tắt Override Fix — Quay về trạng thái gốc ZK 7',
-    );
-  };
+    if (isImportedSession || isScanningAll) return;
+    const nextFix = !fixApplied;
+    setFixApplied(nextFix);
 
-  const handleManualScan = () => {
-    if (importedReport) {
-      setImportedReport(null);
+    if (sessionPages.length > 1) {
+      showToast(
+        nextFix
+          ? 'Đang bật ZK 7 Override Fix & quét lại cả 3 trang...'
+          : 'Đang tắt Override Fix & quét lại cả 3 trang...',
+      );
+      window.setTimeout(() => {
+        void runScanAllSandboxScreens(config, nextFix, false);
+      }, 30);
+    } else {
+      window.setTimeout(async () => {
+        await waitTwoFrames();
+        const rescanned = scanCurrentDomForScreen(activeScreen);
+        if (rescanned) {
+          setSessionPages([rescanned]);
+          setActiveView(normalizePageUrl(rescanned.url));
+          if (!nextFix) {
+            setBaselineScore(rescanned.summary.score);
+          }
+          setSelectedIssueId(rescanned.issues[0]?.id ?? null);
+          showToast(
+            nextFix
+              ? `Đã bật ZK 7 Override Fix — Điểm: ${rescanned.summary.score}/100`
+              : `Đã tắt Override Fix — Điểm: ${rescanned.summary.score}/100`,
+          );
+        }
+      }, 30);
     }
-    setActiveTab('audit');
-    requestAnimationFrame(() => {
-      runSandboxScan();
-      showToast('Đã hoàn tất quét DOM Sandbox ZK 7');
-    });
   };
 
   const handleApplyConfig = (nextCfg: AuditRuleConfig) => {
     setConfig(nextCfg);
-    if (!importedReport && sandboxRef.current) {
-      requestAnimationFrame(() => {
-        runSandboxScan(nextCfg, fixApplied);
-      });
+    if (isImportedSession) return;
+    if (sessionPages.length > 1) {
+      window.setTimeout(() => {
+        void runScanAllSandboxScreens(nextCfg, fixApplied, true);
+      }, 30);
+    } else {
+      window.setTimeout(async () => {
+        await waitTwoFrames();
+        const rescanned = scanCurrentDomForScreen(activeScreen, nextCfg);
+        if (rescanned) {
+          setSessionPages([rescanned]);
+          setActiveView(normalizePageUrl(rescanned.url));
+        }
+      }, 30);
     }
+  };
+
+  const handleSelectScreen = (screenId: SandboxScreenId) => {
+    if (isImportedSession || isScanningAll) return;
+    setActiveScreen(screenId);
+
+    const screenMeta = SANDBOX_SCREENS.find((s) => s.id === screenId);
+    if (!screenMeta) return;
+
+    const existing = sessionPages.find(
+      (p) => normalizePageUrl(p.url) === normalizePageUrl(screenMeta.url),
+    );
+    if (existing && activeView !== 'all') {
+      setActiveView(normalizePageUrl(existing.url));
+      setSelectedIssueId(existing.issues[0]?.id ?? null);
+    }
+  };
+
+  const handleSelectView = (view: 'all' | string) => {
+    setActiveView(view);
+    if (view !== 'all' && !isImportedSession) {
+      const matchedScreen = SANDBOX_SCREENS.find(
+        (s) => normalizePageUrl(s.url) === view,
+      );
+      if (matchedScreen) {
+        setActiveScreen(matchedScreen.id);
+      }
+    }
+  };
+
+  const handleSelectIssue = (issueId: string, pageUrl?: string) => {
+    setSelectedIssueId(issueId);
+    if (pageUrl && !isImportedSession) {
+      const matchedScreen = SANDBOX_SCREENS.find(
+        (s) => normalizePageUrl(s.url) === normalizePageUrl(pageUrl),
+      );
+      if (matchedScreen && matchedScreen.id !== activeScreen) {
+        setActiveScreen(matchedScreen.id);
+      }
+    }
+  };
+
+  const handleRemovePage = (urlToRemove: string) => {
+    const targetNorm = normalizePageUrl(urlToRemove);
+    setSessionPages((prev) => {
+      const next = prev.filter((p) => normalizePageUrl(p.url) !== targetNorm);
+      if (next.length === 0) {
+        setActiveView('all');
+        setSelectedIssueId(null);
+      } else if (activeView === targetNorm) {
+        setActiveView(next.length > 1 ? 'all' : normalizePageUrl(next[0].url));
+      } else if (next.length === 1 && activeView === 'all') {
+        setActiveView(normalizePageUrl(next[0].url));
+      }
+      return next;
+    });
+    showToast('Đã xóa trang khỏi phiên kiểm định');
+  };
+
+  const handleNewSession = async () => {
+    setIsImportedSession(false);
+    setImportedSessionName(undefined);
+    setActiveTab('audit');
+    await waitTwoFrames();
+    const fresh = scanCurrentDomForScreen(activeScreen);
+    if (fresh) {
+      setSessionPages([fresh]);
+      setActiveView(normalizePageUrl(fresh.url));
+      if (!fixApplied) setBaselineScore(fresh.summary.score);
+      setSelectedIssueId(fresh.issues[0]?.id ?? null);
+    } else {
+      setSessionPages([]);
+      setActiveView('all');
+      setSelectedIssueId(null);
+    }
+    showToast('Đã tạo phiên kiểm định mới');
   };
 
   const handleCopySnippet = async (snippet: string, label: string) => {
@@ -141,24 +372,93 @@ export const App: React.FC = () => {
 
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as AuditReport;
-      if (!parsed || !parsed.summary || !Array.isArray(parsed.issues)) {
-        showToast('File JSON không đúng định dạng AuditReport của UI Audit Studio');
+      const parsed = JSON.parse(text) as unknown;
+
+      let importedPages: AuditReport[] = [];
+      let sessionLabel: string | undefined;
+
+      if (Array.isArray(parsed)) {
+        importedPages = parsed.filter(isValidAuditReport);
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj.pages)) {
+          importedPages = obj.pages.filter(isValidAuditReport);
+          if (typeof obj.sessionName === 'string' && obj.sessionName.trim()) {
+            sessionLabel = obj.sessionName.trim();
+          }
+        } else if (isValidAuditReport(parsed)) {
+          importedPages = [parsed];
+          sessionLabel = parsed.pageTitle || file.name;
+        }
+      }
+
+      if (importedPages.length === 0) {
+        showToast('File JSON không đúng định dạng AuditReport hoặc MultiPageAuditReport');
         return;
       }
-      setImportedReport(parsed);
-      setSelectedIssueId(parsed.issues[0]?.id ?? null);
-      showToast(`Đã nhập báo cáo từ ${parsed.pageTitle || file.name}`);
+
+      // Deduplicate by URL via upsertPageReport
+      let normalizedPages: AuditReport[] = [];
+      for (const p of importedPages) {
+        normalizedPages = upsertPageReport(normalizedPages, p);
+      }
+
+      setSessionPages(normalizedPages);
+      setIsImportedSession(true);
+      setImportedSessionName(sessionLabel ?? `Phiên nhập từ Extension (${normalizedPages.length} trang)`);
+      setActiveView(
+        normalizedPages.length > 1
+          ? 'all'
+          : normalizePageUrl(normalizedPages[0].url),
+      );
+      setSelectedIssueId(normalizedPages[0].issues[0]?.id ?? null);
+      showToast(
+        normalizedPages.length > 1
+          ? `Đã nhập phiên đa trang (${normalizedPages.length} trang) từ Extension`
+          : `Đã nhập báo cáo từ ${normalizedPages[0].pageTitle || file.name}`,
+      );
     } catch {
-      showToast('Không thể đọc file JSON snapshot');
+      showToast('Không thể đọc file JSON phiên kiểm định');
     }
   };
 
-  const activeReport = importedReport ?? report;
-  const score = activeReport?.summary.score ?? 0;
-  const grade = activeReport?.summary.grade ?? 'F';
+  // Overlay issues for whichever Sandbox screen is currently visible
+  const currentScreenMeta =
+    SANDBOX_SCREENS.find((s) => s.id === activeScreen) ?? SANDBOX_SCREENS[0];
+  const currentScreenReport = useMemo(
+    () =>
+      sessionPages.find(
+        (p) => normalizePageUrl(p.url) === normalizePageUrl(currentScreenMeta.url),
+      ) ?? null,
+    [sessionPages, currentScreenMeta.url],
+  );
+
+  const scannedUrls = useMemo(() => sessionPages.map((p) => p.url), [sessionPages]);
+
+  const topbarScore =
+    multiReport && sessionPages.length > 1 && activeView === 'all'
+      ? multiReport.summary.averageScore
+      : (activeSingleReport?.summary.score ?? 0);
+  const topbarGrade =
+    multiReport && sessionPages.length > 1 && activeView === 'all'
+      ? multiReport.summary.grade
+      : (activeSingleReport?.summary.grade ?? 'F');
+  const totalIssuesBadge =
+    multiReport && sessionPages.length > 1
+      ? multiReport.summary.totalIssues
+      : (activeSingleReport?.summary.totalIssues ?? 0);
+
   const scoreColor =
-    score >= 90 ? '#059669' : score >= 75 ? '#1d4ed8' : score >= 60 ? '#d97706' : '#dc2626';
+    topbarScore >= 90
+      ? '#059669'
+      : topbarScore >= 75
+        ? '#1d4ed8'
+        : topbarScore >= 60
+          ? '#d97706'
+          : '#dc2626';
+
+  const anyZk7Detected = sessionPages.some((p) => p.zk7.detected);
+  const totalZkWidgets = sessionPages.reduce((sum, p) => sum + p.zk7.widgetCount, 0);
 
   return (
     <div className="studio-shell">
@@ -180,15 +480,21 @@ export const App: React.FC = () => {
             </div>
             <div>
               <h1 className="brand-title">UI Audit Studio</h1>
-              <p className="brand-subtitle">Chạy 100% Local — Kiểm định 8 nhóm UI_01→UI_08, WCAG 2.1 &amp; ZK 7</p>
+              <p className="brand-subtitle">
+                Chạy 100% Local — Kiểm định Đa trang, Đối chiếu chéo UI_06.3 &amp; ZK 7
+              </p>
             </div>
           </div>
 
           <div className="topbar-meta">
-            {activeReport && (
+            {multiReport && (
               <div className="score-pill tabular" title="Điểm sức khỏe giao diện hiện tại">
                 <span className="score-pill-dot" style={{ backgroundColor: scoreColor }} />
-                <span>Điểm UI: {score}/100</span>
+                <span>
+                  {sessionPages.length > 1 && activeView === 'all'
+                    ? `TB (${sessionPages.length} trang): ${topbarScore}/100`
+                    : `Điểm UI: ${topbarScore}/100`}
+                </span>
                 <span
                   className="score-pill-grade"
                   style={{
@@ -196,14 +502,14 @@ export const App: React.FC = () => {
                     color: scoreColor,
                   }}
                 >
-                  {grade}
+                  {topbarGrade}
                 </span>
               </div>
             )}
 
-            {activeReport?.zk7.detected && (
+            {anyZk7Detected && (
               <span className="zk-badge">
-                ZK 7 · {activeReport.zk7.widgetCount} widgets
+                ZK 7 · {totalZkWidgets} widgets
               </span>
             )}
 
@@ -212,9 +518,24 @@ export const App: React.FC = () => {
               Nhập JSON từ Extension
             </button>
 
-            <button type="button" className="btn btn-primary" onClick={handleManualScan}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void handleScanCurrentPage()}
+              disabled={isScanningAll}
+            >
               <ScanSearch size={15} />
-              Quét Sandbox ZK 7
+              Quét trang hiện tại
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void runScanAllSandboxScreens(config, fixApplied, false)}
+              disabled={isScanningAll}
+            >
+              <Layers size={15} />
+              {isScanningAll ? 'Đang quét 3 trang...' : 'Quét toàn bộ (3 trang)'}
             </button>
           </div>
         </div>
@@ -230,7 +551,7 @@ export const App: React.FC = () => {
           >
             <ScanSearch size={15} />
             1. Kiểm định &amp; Sandbox ZK 7
-            {activeReport && <span className="nav-tab-count">{activeReport.summary.totalIssues}</span>}
+            {multiReport && <span className="nav-tab-count">{totalIssuesBadge}</span>}
           </button>
 
           <button
@@ -240,6 +561,9 @@ export const App: React.FC = () => {
           >
             <Code2 size={15} />
             2. Cài đặt &amp; Xuất Config
+            {sessionPages.length > 1 && (
+              <span className="nav-tab-count">{sessionPages.length} trang</span>
+            )}
           </button>
 
           <button
@@ -262,24 +586,21 @@ export const App: React.FC = () => {
         </div>
       </nav>
 
-      {/* Imported Snapshot Banner */}
-      {importedReport && (
+      {/* Imported Session Banner */}
+      {isImportedSession && multiReport && (
         <div className="imported-banner">
           <div className="imported-banner-inner">
             <div>
-              Đang xem báo cáo JSON nhập từ Extension:{' '}
-              <strong>{importedReport.pageTitle || importedReport.url}</strong>{' '}
+              Đang xem phiên JSON nhập từ Extension:{' '}
+              <strong>{multiReport.sessionName}</strong>{' '}
               <span className="mono" style={{ fontSize: 12, color: '#475569' }}>
-                ({importedReport.url})
+                ({multiReport.summary.totalPages} trang · {multiReport.crossPageIssues.length} lỗi đối chiếu chéo)
               </span>
             </div>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() => {
-                setImportedReport(null);
-                showToast('Đã quay lại Sandbox ZK 7 trực tiếp');
-              }}
+              onClick={() => void handleNewSession()}
             >
               <RotateCcw size={13} />
               Quay lại Sandbox ZK 7
@@ -293,31 +614,39 @@ export const App: React.FC = () => {
         {activeTab === 'audit' && (
           <div className="audit-split">
             <IssueInspector
-              report={activeReport}
+              multiReport={multiReport}
+              activeView={activeView}
+              onSelectView={handleSelectView}
+              onRemovePage={handleRemovePage}
+              onNewSession={() => void handleNewSession()}
               baselineScore={baselineScore}
               fixApplied={fixApplied}
               onToggleFix={handleToggleFix}
               selectedIssueId={selectedIssueId}
-              onSelectIssue={setSelectedIssueId}
+              onSelectIssue={handleSelectIssue}
               onCopySnippet={handleCopySnippet}
-              isImportedMode={Boolean(importedReport)}
+              isImportedMode={isImportedSession}
             />
 
             <Zk7Sandbox
               sandboxRef={sandboxRef}
-              issues={activeReport?.issues ?? []}
+              activeScreen={activeScreen}
+              onSelectScreen={handleSelectScreen}
+              issues={currentScreenReport?.issues ?? []}
               selectedIssueId={selectedIssueId}
-              onSelectIssue={setSelectedIssueId}
+              onSelectIssue={(id) => setSelectedIssueId(id)}
               fixApplied={fixApplied}
               onToggleFix={handleToggleFix}
-              isImportedMode={Boolean(importedReport)}
+              isImportedMode={isImportedSession}
+              scannedUrls={scannedUrls}
             />
           </div>
         )}
 
         {activeTab === 'config' && (
           <ConfigStudio
-            report={activeReport}
+            report={activeSingleReport}
+            multiReport={multiReport}
             config={config}
             onApplyConfig={handleApplyConfig}
             onToast={showToast}
@@ -326,7 +655,8 @@ export const App: React.FC = () => {
 
         {activeTab === 'report' && (
           <ReportPreview
-            report={activeReport}
+            report={activeSingleReport}
+            multiReport={multiReport}
             onImportJsonClick={handleImportJsonClick}
             onToast={showToast}
           />

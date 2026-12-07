@@ -362,6 +362,91 @@ export interface AuditSummary {
   };
 }
 
+export interface RegionRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  selector?: string;
+  zkWidgetClass?: string;
+}
+
+export interface PageLayoutSignature {
+  header?: RegionRect | null;
+  sidebar?: RegionRect | null;
+  nav?: RegionRect | null;
+  footer?: RegionRect | null;
+  breadcrumb?: RegionRect | null;
+  primaryFont?: string;
+  accentColors?: string[];
+}
+
+export type CrossPageRegion =
+  | 'header'
+  | 'sidebar'
+  | 'nav'
+  | 'footer'
+  | 'breadcrumb'
+  | 'typography'
+  | 'brand-color';
+
+export interface CrossPageAffectedPage {
+  url: string;
+  title: string;
+  detail: string;
+}
+
+export interface CrossPageIssue {
+  id: string;
+  checklistGroup: ChecklistGroup;
+  checklistCode: 'UI_06.3' | 'UI_06.1' | 'UI_01.1';
+  verificationMode: 'auto' | 'semi-auto';
+  severity: 'error' | 'warning';
+  region?: CrossPageRegion;
+  title: string;
+  message: string;
+  expected: string;
+  actual: string;
+  suggestion: string;
+  affectedPages: CrossPageAffectedPage[];
+}
+
+export interface PerPageStat {
+  url: string;
+  title: string;
+  scannedAt: string;
+  score: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  totalIssues: number;
+  errorCount: number;
+  warningCount: number;
+  isZk7: boolean;
+}
+
+export interface MultiPageAuditSummary {
+  averageScore: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  totalPages: number;
+  totalIssues: number;
+  totalCrossPageIssues: number;
+  errorCount: number;
+  warningCount: number;
+  byCategory: Record<IssueCategory, number>;
+  checklistSummary: ChecklistGroupSummary[];
+  perPageStats: PerPageStat[];
+}
+
+export interface MultiPageAuditReport {
+  id: string;
+  sessionName: string;
+  createdAt: string;
+  updatedAt: string;
+  brandProfile?: BrandProfile;
+  pages: AuditReport[];
+  crossPageIssues: CrossPageIssue[];
+  summary: MultiPageAuditSummary;
+}
+
 export interface AuditReport {
   id: string;
   url: string;
@@ -374,6 +459,7 @@ export interface AuditReport {
   brandEvidence: BrandEvidence;
   manualChecklist: ManualChecklistItem[];
   issues: AuditIssue[];
+  layoutSignature?: PageLayoutSignature;
 }
 
 export type ExportFormat =

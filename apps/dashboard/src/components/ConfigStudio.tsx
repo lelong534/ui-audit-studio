@@ -4,10 +4,12 @@ import {
   CHECKLIST_GROUP_META,
   DEFAULT_AUDIT_CONFIG,
   exportAllConfigs,
+  exportMultiPageConfigs,
   type AuditReport,
   type AuditRuleConfig,
   type ChecklistGroup,
   type ExportFormat,
+  type MultiPageAuditReport,
   type ProductType,
   type WcagLevel,
 } from '@ui-audit/core';
@@ -15,6 +17,7 @@ import { Check, Copy, Download, RotateCcw, Sliders } from 'lucide-react';
 
 interface ConfigStudioProps {
   report: AuditReport | null;
+  multiReport: MultiPageAuditReport | null;
   config: AuditRuleConfig;
   onApplyConfig: (next: AuditRuleConfig) => void;
   onToast: (message: string) => void;
@@ -56,6 +59,7 @@ function parseHexList(raw: string): string[] {
 
 export const ConfigStudio: React.FC<ConfigStudioProps> = ({
   report,
+  multiReport,
   config,
   onApplyConfig,
   onToast,
@@ -80,10 +84,15 @@ export const ConfigStudio: React.FC<ConfigStudioProps> = ({
 
   const parsedBrandColors = useMemo(() => parseHexList(brandColorsInput), [brandColorsInput]);
 
+  const isMultiPage = Boolean(multiReport && multiReport.pages.length > 1);
+
   const exportedFiles = useMemo(() => {
+    if (multiReport && multiReport.pages.length > 1) {
+      return exportMultiPageConfigs(multiReport);
+    }
     if (!report) return [];
     return exportAllConfigs(report);
-  }, [report]);
+  }, [multiReport, report]);
 
   const currentFile =
     exportedFiles.find((f) => f.format === activeFormat) ?? exportedFiles[0] ?? null;
@@ -429,6 +438,14 @@ export const ConfigStudio: React.FC<ConfigStudioProps> = ({
         <div className="card-body">
           {currentFile ? (
             <>
+              {isMultiPage && multiReport && (
+                <div className="multipage-config-banner">
+                  <strong>Config gộp toàn phiên ({multiReport.pages.length} trang)</strong> — Tự động
+                  gom &amp; khử trùng lặp mọi quy tắc sửa lỗi <span className="mono">.z-*</span> từ
+                  tất cả màn hình trong phiên.
+                </div>
+              )}
+
               <div style={{ marginBottom: 10, fontSize: 13, color: '#475569' }}>
                 <strong>{currentFile.label}</strong> — {currentFile.description}
               </div>
