@@ -80,13 +80,60 @@ function generateZk7Less(report: AuditReport): string {
 `;
 }
 
+const EXPORTABLE_CSS_PROPERTIES = new Set([
+  'font-family',
+  'font-size',
+  'font-weight',
+  'font-style',
+  'line-height',
+  'text-align',
+  'text-indent',
+  'text-shadow',
+  'text-transform',
+  'text-decoration',
+  'color',
+  'background-color',
+  'border-color',
+  'border-style',
+  'border-radius',
+  'box-shadow',
+  'padding',
+  'padding-top',
+  'padding-right',
+  'padding-bottom',
+  'padding-left',
+  'margin',
+  'margin-top',
+  'margin-right',
+  'margin-bottom',
+  'margin-left',
+  'row-gap',
+  'column-gap',
+  'gap',
+  'min-height',
+  'height',
+  'max-width',
+]);
+
+function isDirectCssValue(val: string): boolean {
+  if (!val || val.length > 64) return false;
+  // Reject descriptive Vietnamese/English sentences
+  if (/[àáảãạăắằẳẵặâấầẩẫậèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵđ]/i.test(val)) {
+    return false;
+  }
+  if (val.includes(';') || val.includes('<')) return false;
+  return true;
+}
+
 function buildCssOverrideRules(report: AuditReport): string {
   const fontStack = getFontStack(report);
 
   // Detect conflicts when multiple elements share a zkWidgetClass but require different property values
   const widgetPropValues = new Map<string, Set<string>>();
   for (const issue of report.issues) {
-    if (issue.ruleId === 'font-family-overload') continue;
+    if (issue.ruleId === 'font-family-overload' || issue.ruleId === 'font-license-warning') continue;
+    if (!EXPORTABLE_CSS_PROPERTIES.has(issue.property)) continue;
+    if (issue.property !== 'font-family' && !isDirectCssValue(issue.recommendedValue)) continue;
     if (!issue.zkWidgetClass) continue;
     const key = `${issue.zkWidgetClass}::${issue.property}`;
     let set = widgetPropValues.get(key);
@@ -112,7 +159,10 @@ function buildCssOverrideRules(report: AuditReport): string {
   };
 
   for (const issue of report.issues) {
-    if (issue.ruleId === 'font-family-overload') continue;
+    if (issue.ruleId === 'font-family-overload' || issue.ruleId === 'font-license-warning') continue;
+    if (!EXPORTABLE_CSS_PROPERTIES.has(issue.property)) continue;
+    if (issue.property !== 'font-family' && !isDirectCssValue(issue.recommendedValue)) continue;
+    if (issue.verificationMode === 'semi-auto') continue;
 
     let targetSelector = issue.selector;
     if (issue.zkWidgetClass) {
@@ -129,11 +179,13 @@ function buildCssOverrideRules(report: AuditReport): string {
 
     if (issue.property === 'font-family') {
       cssVal = fontStack;
-      comment = `Chuẩn hóa từ "${issue.currentValue}"`;
+      comment = `Chuẩn hóa từ "${issue.currentValue}" (${issue.checklistCode})`;
     } else if (issue.category === 'wcag' && issue.contrast) {
-      comment = `WCAG ${report.config.wcagLevel}: ${issue.contrast.ratio}:1 -> ${issue.contrast.suggestedRatio}:1`;
+      comment = `WCAG ${report.config.wcagLevel}: ${issue.contrast.ratio}:1 -> ${issue.contrast.suggestedRatio}:1 (${issue.checklistCode})`;
     } else if (issue.category === 'spacing') {
-      comment = `Snap ${issue.currentValue} -> ${issue.recommendedValue} (lưới ${report.config.spacingBaseUnit}px)`;
+      comment = `Snap ${issue.currentValue} -> ${issue.recommendedValue} (${issue.checklistCode})`;
+    } else {
+      comment = `${issue.checklistCode}`;
     }
 
     addDecl(targetSelector, issue.property, cssVal, comment);

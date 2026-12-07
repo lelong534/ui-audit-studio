@@ -7,11 +7,22 @@ import {
   type RgbaColor,
 } from './color.js';
 import {
+  isDisabledElement,
+  runSprint2ChecklistRules,
+  type ScannedElementContext,
+} from './checklist-rules.js';
+import {
+  ALL_CHECKLIST_GROUPS,
+  CHECKLIST_GROUP_META,
   DEFAULT_AUDIT_CONFIG,
+  MANUAL_CHECKLIST_ITEMS,
   type AuditIssue,
   type AuditReport,
   type AuditRuleConfig,
+  type ChecklistGroup,
+  type ChecklistGroupSummary,
   type FontUsageSummary,
+  type IssueCategory,
   type Zk7DetectionInfo,
 } from './types.js';
 
@@ -120,7 +131,6 @@ function findNearestZkWidgetClass(el: Element, stopRoot: Document | Element): st
   while (curr) {
     const zkClasses = extractZkClasses(curr);
     if (zkClasses.length > 0) {
-      // Prefer a specific widget class over generic .z-page when multiple exist on same element
       const specific = zkClasses.find((c) => c !== '.z-page');
       return specific ?? zkClasses[0];
     }
@@ -181,6 +191,16 @@ function getDirectTextSnippet(el: Element): string {
     }
   }
   return text.slice(0, 80);
+}
+
+function getFullText(el: Element): string {
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    const input = el as HTMLInputElement | HTMLTextAreaElement;
+    if (tag === 'INPUT' && input.type === 'hidden') return '';
+    return (input.value || input.placeholder || '').trim();
+  }
+  return (el.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
 function getEffectiveBackground(el: Element, win: Window): RgbaColor {
@@ -252,7 +272,6 @@ function buildCssSelector(el: Element): string {
       (c) => c && !c.startsWith('ui-audit-'),
     );
     if (classList.length > 0) {
-      // Prioritize .z-* classes
       const zkCls = classList.find((c) => ZK_CLASS_REGEX.test(c));
       const chosen = zkCls ? [zkCls] : classList.slice(0, 2);
       segment += '.' + chosen.join('.');
@@ -325,7 +344,6 @@ function snapSpacingValue(
       best = cand;
       bestDiff = diff;
     } else if (isTie && baseUnit > 0) {
-      // Prefer baseUnit multiple on tie
       const candIsMult = cand % baseUnit === 0;
       const bestIsMult = best % baseUnit === 0;
       if (candIsMult && !bestIsMult) {
@@ -337,7 +355,10 @@ function snapSpacingValue(
   return { valid: false, nearest: best };
 }
 
-function getElementRect(el: Element, win: Window): { top: number; left: number; width: number; height: number } | undefined {
+function getElementRect(
+  el: Element,
+  win: Window,
+): { top: number; left: number; width: number; height: number } | undefined {
   if (typeof el.getBoundingClientRect !== 'function') return undefined;
   const r = el.getBoundingClientRect();
   return {
@@ -368,6 +389,34 @@ function mostFrequentColor(map: Map<string, number>, fallback: string): string {
   return winner;
 }
 
+function buildChecklistSummary(issues: AuditIssue[]): ChecklistGroupSummary[] {
+  return ALL_CHECKLIST_GROUPS.map((group) => {
+    const meta = CHECKLIST_GROUP_META[group];
+    const groupIssues = issues.filter((i) => i.checklistGroup === group);
+    const autoIssues = groupIssues.filter((i) => i.verificationMode === 'auto').length;
+    const semiAutoIssues = groupIssues.filter((i) => i.verificationMode === 'semi-auto').length;
+
+    let status: ChecklistGroupSummary['status'] = 'pass';
+    if (autoIssues > 0) {
+      status = 'fail';
+    } else if (semiAutoIssues > 0) {
+      status = 'review';
+    } else if (meta.autoCodes === 0 && meta.manualCodes > 0) {
+      status = 'manual';
+    }
+
+    return {
+      group,
+      label: meta.label,
+      totalCodes: meta.totalCodes,
+      autoIssues,
+      semiAutoIssues,
+      manualItems: meta.manualCodes,
+      status,
+    };
+  });
+}
+
 export function scanDocument(
   root: Document | Element = document,
   partialConfig?: Partial<AuditRuleConfig>,
@@ -380,7 +429,20 @@ export function scanDocument(
     allowedSpacingScale:
       partialConfig?.allowedSpacingScale ?? [...DEFAULT_AUDIT_CONFIG.allowedSpacingScale],
     ignoreSelectors: partialConfig?.ignoreSelectors ?? [...DEFAULT_AUDIT_CONFIG.ignoreSelectors],
+    productType: partialConfig?.productType ?? DEFAULT_AUDIT_CONFIG.productType ?? 'management-app',
+    ecommerceMode:
+      partialConfig?.ecommerceMode ??
+      (partialConfig?.productType === 'ecommerce' ? true : DEFAULT_AUDIT_CONFIG.ecommerceMode),
+    brandProfile: partialConfig?.brandProfile ?? {
+      brandColors: [...(DEFAULT_AUDIT_CONFIG.brandProfile?.brandColors ?? ['#1D4ED8', '#0F172A'])],
+    },
+    enabledChecklistGroups:
+      partialConfig?.enabledChecklistGroups ?? [...ALL_CHECKLIST_GROUPS],
   };
+
+  const enabledGroups = new Set<ChecklistGroup>(
+    config.enabledChecklistGroups ?? ALL_CHECKLIST_GROUPS,
+  );
 
   const doc = getOwnerDocument(root);
   const win = getDefaultView(doc);
@@ -390,7 +452,9 @@ export function scanDocument(
   const primaryAllowedFont = config.allowedFonts[0] ?? 'Inter';
 
   const scanRoot: Element =
-    root.nodeType === 9 ? ((root as Document).body ?? (root as Document).documentElement) : (root as Element);
+    root.nodeType === 9
+      ? ((root as Document).body ?? (root as Document).documentElement)
+      : (root as Element);
 
   const elements: Element[] = [];
   if (scanRoot) {
@@ -407,7 +471,10 @@ export function scanDocument(
   let issueSeq = 1;
   const nextId = (prefix: string): string => `${prefix}-${issueSeq++}`;
 
-  const fontUsageMap = new Map<string, { family: string; count: number; allowed: boolean; sizes: Set<number> }>();
+  const fontUsageMap = new Map<
+    string,
+    { family: string; count: number; allowed: boolean; sizes: Set<number> }
+  >();
   const spacingOffendersMap = new Map<number, { value: number; count: number; nearest: number }>();
 
   const textColorCounts = new Map<string, number>();
@@ -415,6 +482,7 @@ export function scanDocument(
   const accentColorCounts = new Map<string, number>();
   const borderColorCounts = new Map<string, number>();
 
+  const scannedContexts: ScannedElementContext[] = [];
   let totalElementsScanned = 0;
 
   for (const el of elements) {
@@ -427,15 +495,35 @@ export function scanDocument(
     const selector = buildCssSelector(el);
     const zkWidgetClass = config.zk7Mode ? findNearestZkWidgetClass(el, scanRoot) : undefined;
     const directText = getDirectTextSnippet(el);
+    const fullText = getFullText(el);
     const rect = getElementRect(el, win);
     const tagName = el.tagName.toLowerCase();
+    const effectiveBg = getEffectiveBackground(el, win);
+    const disabled = isDisabledElement(el, scanRoot);
+
+    scannedContexts.push({
+      el,
+      style,
+      selector,
+      tagName,
+      directText,
+      fullText,
+      zkWidgetClass,
+      rect,
+      effectiveBg,
+      disabled,
+    });
 
     // Collect palette frequencies
     const parsedBg = parseCssColor(style.backgroundColor);
     if (parsedBg && parsedBg.a > 0.1) {
       const hex = rgbToHex(parsedBg);
       bgColorCounts.set(hex, (bgColorCounts.get(hex) ?? 0) + 1);
-      if (tagName === 'button' || tagName === 'a' || (zkWidgetClass && zkWidgetClass.includes('button'))) {
+      if (
+        tagName === 'button' ||
+        tagName === 'a' ||
+        (zkWidgetClass && zkWidgetClass.includes('button'))
+      ) {
         if (hex !== '#FFFFFF' && hex !== '#000000' && hex !== '#F9FAFB') {
           accentColorCounts.set(hex, (accentColorCounts.get(hex) ?? 0) + 1);
         }
@@ -471,13 +559,16 @@ export function scanDocument(
           });
         }
 
-        if (!isAllowed) {
+        if (!isAllowed && enabledGroups.has('UI_05')) {
           const targetSel = zkWidgetClass ?? selector;
           issues.push({
             id: nextId('font'),
             category: 'font',
             severity: 'warning',
             ruleId: 'font-family-drift',
+            checklistGroup: 'UI_05',
+            checklistCode: 'UI_05.2',
+            verificationMode: 'auto',
             title: 'Font chữ lệch chuẩn hệ thống',
             message: `Phần tử đang dùng font "${primaryFont}" không nằm trong danh sách cho phép (${config.allowedFonts.join(', ')}).`,
             selector,
@@ -493,7 +584,12 @@ export function scanDocument(
         }
       }
 
-      if (fontSize !== null && fontSize > 0 && config.allowedFontSizes.length > 0) {
+      if (
+        enabledGroups.has('UI_05') &&
+        fontSize !== null &&
+        fontSize > 0 &&
+        config.allowedFontSizes.length > 0
+      ) {
         const matchesScale = config.allowedFontSizes.some((s) => Math.abs(fontSize - s) <= 0.5);
         if (!matchesScale) {
           const nearestSize = findNearestNumber(fontSize, config.allowedFontSizes);
@@ -503,6 +599,9 @@ export function scanDocument(
             category: 'font',
             severity: 'warning',
             ruleId: 'font-size-off-scale',
+            checklistGroup: 'UI_05',
+            checklistCode: 'UI_05.3',
+            verificationMode: 'auto',
             title: 'Cỡ chữ ngoài thang tiêu chuẩn',
             message: `Cỡ chữ ${fontSize}px nằm ngoài thang chuẩn (${config.allowedFontSizes.join(', ')}px). Nên chuẩn hóa về ${nearestSize}px.`,
             selector,
@@ -518,92 +617,102 @@ export function scanDocument(
         }
       }
 
-      // 2. WCAG 2.1 Contrast check
+      // 2. WCAG 2.1 Contrast check (with UI_07.1 disabled exemption)
       const fgColor = parseCssColor(style.color) ?? { r: 0, g: 0, b: 0, a: 1 };
       const fgHex = rgbToHex(fgColor);
       textColorCounts.set(fgHex, (textColorCounts.get(fgHex) ?? 0) + 1);
 
-      const effectiveBg = getEffectiveBackground(el, win);
-      const bgHex = rgbToHex(effectiveBg);
-      const ratio = contrastRatio(fgColor, effectiveBg);
-      const roundedRatio = Number(ratio.toFixed(2));
+      if (enabledGroups.has('UI_04') && !disabled) {
+        const bgHex = rgbToHex(effectiveBg);
+        const ratio = contrastRatio(fgColor, effectiveBg);
+        const roundedRatio = Number(ratio.toFixed(2));
 
-      const effectiveFontSize = fontSize ?? 14;
-      const fontWeight = parseFontWeight(style.fontWeight);
-      const isLargeText = effectiveFontSize >= 24 || (effectiveFontSize >= 18.66 && fontWeight >= 700);
-      const requiredRatio =
-        config.wcagLevel === 'AAA' ? (isLargeText ? 4.5 : 7.0) : isLargeText ? 3.0 : 4.5;
+        const effectiveFontSize = fontSize ?? 14;
+        const fontWeight = parseFontWeight(style.fontWeight);
+        const isLargeText =
+          effectiveFontSize >= 24 || (effectiveFontSize >= 18.66 && fontWeight >= 700);
+        const requiredRatio =
+          config.wcagLevel === 'AAA' ? (isLargeText ? 4.5 : 7.0) : isLargeText ? 3.0 : 4.5;
 
-      if (ratio < requiredRatio) {
-        const suggestion = suggestAccessibleForeground(fgColor, effectiveBg, requiredRatio);
-        const targetSel = zkWidgetClass ?? selector;
-        issues.push({
-          id: nextId('wcag'),
-          category: 'wcag',
-          severity: 'error',
-          ruleId: 'wcag-contrast-fail',
-          title: `Độ tương phản chữ chưa đạt WCAG ${config.wcagLevel}`,
-          message: `Tỉ lệ tương phản ${roundedRatio}:1 thấp hơn ngưỡng ${requiredRatio}:1 (${config.wcagLevel}${isLargeText ? ' chữ lớn' : ''}). Nên đổi màu chữ sang ${suggestion.hex} (${suggestion.ratio}:1).`,
-          selector,
-          tagName,
-          textSnippet: directText,
-          zkWidgetClass,
-          property: 'color',
-          currentValue: fgHex,
-          recommendedValue: suggestion.hex,
-          fixSnippet: `${targetSel} {\n  color: ${suggestion.hex}; /* ${suggestion.ratio}:1 WCAG ${config.wcagLevel} */\n}`,
-          rect,
-          contrast: {
-            foreground: fgHex,
-            background: bgHex,
-            ratio: roundedRatio,
-            requiredRatio,
-            isLargeText,
-            suggestedForeground: suggestion.hex,
-            suggestedRatio: suggestion.ratio,
-          },
-        });
+        if (ratio < requiredRatio) {
+          const suggestion = suggestAccessibleForeground(fgColor, effectiveBg, requiredRatio);
+          const targetSel = zkWidgetClass ?? selector;
+          issues.push({
+            id: nextId('wcag'),
+            category: 'wcag',
+            severity: 'error',
+            ruleId: 'wcag-contrast-fail',
+            checklistGroup: 'UI_04',
+            checklistCode: 'UI_04.2',
+            verificationMode: 'auto',
+            title: `Độ tương phản chữ chưa đạt WCAG ${config.wcagLevel}`,
+            message: `Tỉ lệ tương phản ${roundedRatio}:1 thấp hơn ngưỡng ${requiredRatio}:1 (${config.wcagLevel}${isLargeText ? ' chữ lớn' : ''}). Nên đổi màu chữ sang ${suggestion.hex} (${suggestion.ratio}:1).`,
+            selector,
+            tagName,
+            textSnippet: directText,
+            zkWidgetClass,
+            property: 'color',
+            currentValue: fgHex,
+            recommendedValue: suggestion.hex,
+            fixSnippet: `${targetSel} {\n  color: ${suggestion.hex}; /* ${suggestion.ratio}:1 WCAG ${config.wcagLevel} */\n}`,
+            rect,
+            contrast: {
+              foreground: fgHex,
+              background: bgHex,
+              ratio: roundedRatio,
+              requiredRatio,
+              isLargeText,
+              suggestedForeground: suggestion.hex,
+              suggestedRatio: suggestion.ratio,
+            },
+          });
+        }
       }
     }
 
-    // 3. Spacing off-grid checks
-    for (const prop of SPACING_PROPS) {
-      const rawVal = style[prop.camel];
-      const px = parsePx(rawVal);
-      if (px === null || px <= 0) continue;
+    // 3. Spacing off-grid checks (UI_03.4)
+    if (enabledGroups.has('UI_03')) {
+      for (const prop of SPACING_PROPS) {
+        const rawVal = style[prop.camel];
+        const px = parsePx(rawVal);
+        if (px === null || px <= 0) continue;
 
-      const snap = snapSpacingValue(px, config.allowedSpacingScale, config.spacingBaseUnit);
-      if (!snap.valid) {
-        const offender = spacingOffendersMap.get(px);
-        if (offender) {
-          offender.count++;
-        } else {
-          spacingOffendersMap.set(px, { value: px, count: 1, nearest: snap.nearest });
+        const snap = snapSpacingValue(px, config.allowedSpacingScale, config.spacingBaseUnit);
+        if (!snap.valid) {
+          const offender = spacingOffendersMap.get(px);
+          if (offender) {
+            offender.count++;
+          } else {
+            spacingOffendersMap.set(px, { value: px, count: 1, nearest: snap.nearest });
+          }
+
+          const targetSel = zkWidgetClass ?? selector;
+          issues.push({
+            id: nextId('spacing'),
+            category: 'spacing',
+            severity: 'warning',
+            ruleId: 'spacing-off-grid',
+            checklistGroup: 'UI_03',
+            checklistCode: 'UI_03.4',
+            verificationMode: 'auto',
+            title: 'Khoảng cách lệch hệ lưới',
+            message: `Thuộc tính ${prop.kebab} đang là ${px}px, không thuộc hệ lưới ${config.spacingBaseUnit}px. Nên làm tròn về ${snap.nearest}px.`,
+            selector,
+            tagName,
+            textSnippet: directText,
+            zkWidgetClass,
+            property: prop.kebab,
+            currentValue: `${px}px`,
+            recommendedValue: `${snap.nearest}px`,
+            fixSnippet: `${targetSel} {\n  ${prop.kebab}: ${snap.nearest}px;\n}`,
+            rect,
+          });
         }
-
-        const targetSel = zkWidgetClass ?? selector;
-        issues.push({
-          id: nextId('spacing'),
-          category: 'spacing',
-          severity: 'warning',
-          ruleId: 'spacing-off-grid',
-          title: 'Khoảng cách lệch hệ lưới',
-          message: `Thuộc tính ${prop.kebab} đang là ${px}px, không thuộc hệ lưới ${config.spacingBaseUnit}px. Nên làm tròn về ${snap.nearest}px.`,
-          selector,
-          tagName,
-          textSnippet: directText,
-          zkWidgetClass,
-          property: prop.kebab,
-          currentValue: `${px}px`,
-          recommendedValue: `${snap.nearest}px`,
-          fixSnippet: `${targetSel} {\n  ${prop.kebab}: ${snap.nearest}px;\n}`,
-          rect,
-        });
       }
     }
   }
 
-  // Global check: maxFontFamilies
+  // Global check: maxFontFamilies (UI_05.2)
   const fontUsage: FontUsageSummary[] = Array.from(fontUsageMap.values())
     .map((entry) => ({
       family: entry.family,
@@ -613,13 +722,16 @@ export function scanDocument(
     }))
     .sort((a, b) => b.count - a.count);
 
-  if (fontUsage.length > config.maxFontFamilies) {
+  if (enabledGroups.has('UI_05') && fontUsage.length > config.maxFontFamilies) {
     const usedNames = fontUsage.map((f) => f.family).join(', ');
     issues.push({
       id: nextId('font'),
       category: 'font',
       severity: 'warning',
       ruleId: 'font-family-overload',
+      checklistGroup: 'UI_05',
+      checklistCode: 'UI_05.2',
+      verificationMode: 'auto',
       title: 'Trang sử dụng quá nhiều họ font chữ',
       message: `Phát hiện ${fontUsage.length} họ font khác nhau (${usedNames}), vượt giới hạn tối đa ${config.maxFontFamilies} họ font.`,
       selector: 'body',
@@ -633,26 +745,85 @@ export function scanDocument(
     });
   }
 
-  const byCategory = {
+  const paletteDetected = {
+    primaryText: mostFrequentColor(textColorCounts, '#0F172A'),
+    background: mostFrequentColor(bgColorCounts, '#FFFFFF'),
+    accent: mostFrequentColor(accentColorCounts, '#1D4ED8'),
+    border: mostFrequentColor(borderColorCounts, '#E2E8F0'),
+  };
+
+  const primaryBodyTextColor =
+    parseCssColor(paletteDetected.primaryText) ?? { r: 15, g: 23, b: 42, a: 1 };
+
+  // 4. Sprint 2 Comprehensive Checklist Rules (UI_01 -> UI_08)
+  const brandEvidence = runSprint2ChecklistRules({
+    doc,
+    win,
+    root,
+    scanRoot,
+    config,
+    hasExplicitBrandProfile: Boolean(partialConfig?.brandProfile),
+    elements: scannedContexts,
+    fontUsageMap,
+    primaryBodyTextColor,
+    enabledGroups,
+    zk7Detected: zk7.detected,
+    nextId,
+    issues,
+  });
+
+  // Aggregate counts
+  const byCategory: Record<IssueCategory, number> = {
     wcag: 0,
     font: 0,
     spacing: 0,
+    brand: 0,
+    style: 0,
+    layout: 0,
+    color: 0,
+    consistency: 0,
+    hierarchy: 0,
+    familiarity: 0,
   };
   let errorCount = 0;
   let warningCount = 0;
+  let autoWcag = 0;
+  let autoFont = 0;
+  let autoSpacing = 0;
+  let otherAutoErrors = 0;
+  let otherAutoWarnings = 0;
+  let semiAutoCount = 0;
 
   for (const issue of issues) {
     byCategory[issue.category]++;
     if (issue.severity === 'error') errorCount++;
     else warningCount++;
+
+    if (issue.verificationMode === 'auto') {
+      if (issue.category === 'wcag') autoWcag++;
+      else if (issue.category === 'font') autoFont++;
+      else if (issue.category === 'spacing') autoSpacing++;
+      else if (issue.severity === 'error') otherAutoErrors++;
+      else otherAutoWarnings++;
+    } else if (issue.verificationMode === 'semi-auto') {
+      semiAutoCount++;
+    }
   }
 
-  const wcagPenalty = Math.min(45, byCategory.wcag * 4.5);
-  const fontPenalty = Math.min(25, byCategory.font * 2.5);
-  const spacingPenalty = Math.min(25, byCategory.spacing * 1.5);
+  const wcagPenalty = Math.min(40, autoWcag * 4.5);
+  const fontPenalty = Math.min(20, autoFont * 2.5);
+  const spacingPenalty = Math.min(18, autoSpacing * 1.5);
+  const otherAutoPenalty = Math.min(22, otherAutoErrors * 3.5 + otherAutoWarnings * 1.5);
+  const semiAutoPenalty = Math.min(5, semiAutoCount * 0.5);
+
   const score = Math.max(
     0,
-    Math.min(100, Math.round(100 - wcagPenalty - fontPenalty - spacingPenalty)),
+    Math.min(
+      100,
+      Math.round(
+        100 - wcagPenalty - fontPenalty - spacingPenalty - otherAutoPenalty - semiAutoPenalty,
+      ),
+    ),
   );
   const grade = computeGrade(score);
 
@@ -660,12 +831,7 @@ export function scanDocument(
     (a, b) => b.count - a.count,
   );
 
-  const paletteDetected = {
-    primaryText: mostFrequentColor(textColorCounts, '#0F172A'),
-    background: mostFrequentColor(bgColorCounts, '#FFFFFF'),
-    accent: mostFrequentColor(accentColorCounts, '#1D4ED8'),
-    border: mostFrequentColor(borderColorCounts, '#E2E8F0'),
-  };
+  const checklistSummary = buildChecklistSummary(issues);
 
   return {
     id: `audit-${Date.now()}`,
@@ -686,10 +852,13 @@ export function scanDocument(
       errorCount,
       warningCount,
       byCategory,
+      checklistSummary,
       fontUsage,
       spacingOffenders,
       paletteDetected,
     },
+    brandEvidence,
+    manualChecklist: [...MANUAL_CHECKLIST_ITEMS],
     issues,
   };
 }

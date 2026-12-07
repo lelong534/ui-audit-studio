@@ -51,7 +51,7 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
           <div>
             <h2 className="card-title">Báo cáo Nghiệm thu Giao diện cho Khách hàng &amp; PM</h2>
             <div style={{ fontSize: 12, color: '#64748b' }}>
-              File HTML tự chứa 100% (không cần Internet), tối ưu in / lưu PDF khổ A4 kèm bảng Widget ZK 7 &amp; Swatch WCAG
+              File HTML tự chứa 100% — Gồm Bảng tổng hợp UI_01→UI_08, Bằng chứng Thương hiệu, Checklist Thủ công tương tác &amp; chuẩn in PDF khổ A4
             </div>
           </div>
         </div>

@@ -180,7 +180,7 @@ export const App: React.FC = () => {
             </div>
             <div>
               <h1 className="brand-title">UI Audit Studio</h1>
-              <p className="brand-subtitle">Chạy 100% Local — Kiểm định Font, WCAG 2.1, Spacing &amp; ZK 7</p>
+              <p className="brand-subtitle">Chạy 100% Local — Kiểm định 8 nhóm UI_01→UI_08, WCAG 2.1 &amp; ZK 7</p>
             </div>
           </div>
 
@@ -229,7 +229,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('audit')}
           >
             <ScanSearch size={15} />
-            1. Kiểm định trực tiếp
+            1. Kiểm định &amp; Sandbox ZK 7
             {activeReport && <span className="nav-tab-count">{activeReport.summary.totalIssues}</span>}
           </button>
 
@@ -239,7 +239,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('config')}
           >
             <Code2 size={15} />
-            2. Xuất Config 1-Click
+            2. Cài đặt &amp; Xuất Config
           </button>
 
           <button

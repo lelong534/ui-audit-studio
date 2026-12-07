@@ -1,4 +1,5 @@
 import {
+  CHECKLIST_GROUP_META,
   DEFAULT_AUDIT_CONFIG,
   scanDocument,
   type AuditIssue,
@@ -9,12 +10,36 @@ import {
 import type { ContentMessage } from '../shared/messages';
 
 const OVERLAY_ROOT_ID = 'ui-audit-overlay-root';
-const EXTENSION_VERSION = '1.0.0';
+const EXTENSION_VERSION = '1.1.0';
 
-const CATEGORY_COLORS: Record<
-  IssueCategory,
-  { stroke: string; fill: string; focusFill: string; label: string; bgLight: string }
-> = {
+interface OverlayPalette {
+  stroke: string;
+  fill: string;
+  focusFill: string;
+  label: string;
+  bgLight: string;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+  }
+  return `rgba(29, 78, 216, ${alpha})`;
+}
+
+const CATEGORY_COLORS: Record<IssueCategory, OverlayPalette> = {
   wcag: {
     stroke: '#DC2626',
     fill: 'rgba(220, 38, 38, 0.08)',
@@ -36,7 +61,78 @@ const CATEGORY_COLORS: Record<
     label: 'SPACING',
     bgLight: '#EEF2FF',
   },
+  brand: {
+    stroke: '#1D4ED8',
+    fill: 'rgba(29, 78, 216, 0.08)',
+    focusFill: 'rgba(29, 78, 216, 0.16)',
+    label: 'BRAND',
+    bgLight: '#EFF6FF',
+  },
+  style: {
+    stroke: '#7C3AED',
+    fill: 'rgba(124, 58, 237, 0.08)',
+    focusFill: 'rgba(124, 58, 237, 0.16)',
+    label: 'STYLE',
+    bgLight: '#F5F3FF',
+  },
+  layout: {
+    stroke: '#4F46E5',
+    fill: 'rgba(79, 70, 229, 0.08)',
+    focusFill: 'rgba(79, 70, 229, 0.16)',
+    label: 'LAYOUT',
+    bgLight: '#EEF2FF',
+  },
+  color: {
+    stroke: '#DC2626',
+    fill: 'rgba(220, 38, 38, 0.08)',
+    focusFill: 'rgba(220, 38, 38, 0.16)',
+    label: 'COLOR',
+    bgLight: '#FEF2F2',
+  },
+  consistency: {
+    stroke: '#0284C7',
+    fill: 'rgba(2, 132, 199, 0.08)',
+    focusFill: 'rgba(2, 132, 199, 0.16)',
+    label: 'CONSISTENCY',
+    bgLight: '#F0F9FF',
+  },
+  hierarchy: {
+    stroke: '#0D9488',
+    fill: 'rgba(13, 148, 136, 0.08)',
+    focusFill: 'rgba(13, 148, 136, 0.16)',
+    label: 'HIERARCHY',
+    bgLight: '#F0FDFA',
+  },
+  familiarity: {
+    stroke: '#475569',
+    fill: 'rgba(71, 85, 105, 0.08)',
+    focusFill: 'rgba(71, 85, 105, 0.16)',
+    label: 'FAMILIARITY',
+    bgLight: '#F8FAFC',
+  },
 };
+
+function getIssuePalette(issue: AuditIssue): OverlayPalette {
+  const groupMeta = issue.checklistGroup ? CHECKLIST_GROUP_META[issue.checklistGroup] : undefined;
+  if (groupMeta) {
+    return {
+      stroke: groupMeta.signalColor,
+      fill: hexToRgba(groupMeta.signalColor, 0.08),
+      focusFill: hexToRgba(groupMeta.signalColor, 0.16),
+      label: issue.checklistCode || groupMeta.group,
+      bgLight: groupMeta.bgTint,
+    };
+  }
+  return (
+    CATEGORY_COLORS[issue.category] ?? {
+      stroke: '#1D4ED8',
+      fill: 'rgba(29, 78, 216, 0.08)',
+      focusFill: 'rgba(29, 78, 216, 0.16)',
+      label: issue.checklistCode || 'AUDIT',
+      bgLight: '#EFF6FF',
+    }
+  );
+}
 
 interface AuditWindow extends Window {
   __UI_AUDIT_STUDIO_CONTENT_LOADED__?: boolean;
@@ -209,6 +305,17 @@ if (!auditWin.__UI_AUDIT_STUDIO_CONTENT_LOADED__) {
         color: #1D4ED8;
         border: 1px solid #BFDBFE;
       }
+      .badge-qa {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 6px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 600;
+        background: #FFFBEB;
+        color: #B45309;
+        border: 1px solid #FDE68A;
+      }
       .callout-close {
         appearance: none;
         border: 1px solid #E2E8F0;
@@ -377,7 +484,7 @@ if (!auditWin.__UI_AUDIT_STUDIO_CONTENT_LOADED__) {
     if (!tooltipLayer) return;
     tooltipLayer.innerHTML = '';
 
-    const palette = CATEGORY_COLORS[issue.category];
+    const palette = getIssuePalette(issue);
     const card = document.createElement('div');
     card.className = 'callout';
     card.style.setProperty('--callout-color', palette.stroke);
@@ -386,6 +493,10 @@ if (!auditWin.__UI_AUDIT_STUDIO_CONTENT_LOADED__) {
     const zkBadge = issue.zkWidgetClass
       ? `<span class="badge-zk">${escapeHtml(issue.zkWidgetClass)}</span>`
       : '';
+    const qaBadge =
+      issue.verificationMode === 'semi-auto'
+        ? `<span class="badge-qa">Cần QA duyệt</span>`
+        : '';
 
     const contrastHtml = issue.contrast
       ? `
@@ -406,7 +517,8 @@ if (!auditWin.__UI_AUDIT_STUDIO_CONTENT_LOADED__) {
     card.innerHTML = `
       <div class="callout-head">
         <div class="callout-badges">
-          <span class="badge-cat">${palette.label}</span>
+          <span class="badge-cat">${escapeHtml(palette.label)}</span>
+          ${qaBadge}
           ${zkBadge}
         </div>
         <button type="button" class="callout-close" title="Đóng gợi ý" aria-label="Đóng">×</button>
@@ -493,7 +605,7 @@ if (!auditWin.__UI_AUDIT_STUDIO_CONTENT_LOADED__) {
         continue;
       }
 
-      const palette = CATEGORY_COLORS[issue.category];
+      const palette = getIssuePalette(issue);
       const box = document.createElement('div');
       box.className = isFocused ? 'issue-box is-focused' : 'issue-box';
       box.style.setProperty('--box-color', palette.stroke);
@@ -571,6 +683,10 @@ if (!auditWin.__UI_AUDIT_STUDIO_CONTENT_LOADED__) {
           const mergedConfig: AuditRuleConfig = {
             ...DEFAULT_AUDIT_CONFIG,
             ...(message.config ?? {}),
+            brandProfile: {
+              ...(DEFAULT_AUDIT_CONFIG.brandProfile ?? { brandColors: ['#1D4ED8', '#0F172A'] }),
+              ...(message.config?.brandProfile ?? {}),
+            },
             ignoreSelectors: Array.from(
               new Set([
                 ...DEFAULT_AUDIT_CONFIG.ignoreSelectors,

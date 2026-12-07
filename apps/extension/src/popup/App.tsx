@@ -14,6 +14,7 @@ import {
   FileJson,
   FileText,
   Loader2,
+  Palette,
   PanelRightOpen,
   RotateCcw,
   ScanSearch,
@@ -22,14 +23,18 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import {
+  ALL_CHECKLIST_GROUPS,
+  CHECKLIST_GROUP_META,
   DEFAULT_AUDIT_CONFIG,
   exportAllConfigs,
   generateHtmlReport,
   type AuditIssue,
   type AuditReport,
   type AuditRuleConfig,
+  type ChecklistGroup,
   type ExportFormat,
   type IssueCategory,
+  type ProductType,
   type WcagLevel,
 } from '@ui-audit/core';
 import {
@@ -41,6 +46,30 @@ import {
 
 type ActiveTab = 'issues' | 'config' | 'report';
 type CategoryFilter = 'all' | IssueCategory;
+type GroupFilter = 'all' | ChecklistGroup;
+
+const PRODUCT_TYPE_OPTIONS: Array<{ value: ProductType; label: string }> = [
+  { value: 'management-app', label: 'App quản lý' },
+  { value: 'portal', label: 'Portal / Tạp chí' },
+  { value: 'ecommerce', label: 'Thương mại điện tử' },
+];
+
+const DEFAULT_BRAND_COLORS = ['#1D4ED8', '#0F172A'];
+
+function parseHexColors(raw: string): string[] {
+  const tokens = raw
+    .split(/[\s,;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const valid: string[] = [];
+  for (const token of tokens) {
+    const normalized = token.startsWith('#') ? token.toUpperCase() : `#${token.toUpperCase()}`;
+    if (/^#([0-9A-F]{3}|[0-9A-F]{6})$/.test(normalized) && !valid.includes(normalized)) {
+      valid.push(normalized);
+    }
+  }
+  return valid;
+}
 
 const RESTRICTED_PREFIXES = [
   'chrome://',
@@ -92,6 +121,20 @@ function formatCategoryLabel(category: IssueCategory): string {
       return 'Font';
     case 'spacing':
       return 'Spacing';
+    case 'brand':
+      return 'Thương hiệu';
+    case 'style':
+      return 'Phong cách';
+    case 'layout':
+      return 'Bố cục';
+    case 'color':
+      return 'Màu sắc';
+    case 'consistency':
+      return 'Nhất quán';
+    case 'hierarchy':
+      return 'Phân cấp';
+    case 'familiarity':
+      return 'Quen thuộc';
   }
 }
 
@@ -148,6 +191,7 @@ export const App: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Filters
+  const [groupFilter, setGroupFilter] = useState<GroupFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [zkOnlyFilter, setZkOnlyFilter] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -159,6 +203,12 @@ export const App: React.FC = () => {
   // Persistent rule settings
   const [config, setConfig] = useState<AuditRuleConfig>(DEFAULT_AUDIT_CONFIG);
   const [fontsInput, setFontsInput] = useState(DEFAULT_AUDIT_CONFIG.allowedFonts.join(', '));
+  const [brandNameInput, setBrandNameInput] = useState(
+    DEFAULT_AUDIT_CONFIG.brandProfile?.brandName ?? '',
+  );
+  const [brandColorsInput, setBrandColorsInput] = useState(
+    (DEFAULT_AUDIT_CONFIG.brandProfile?.brandColors ?? DEFAULT_BRAND_COLORS).join(', '),
+  );
 
   // Toast
   const [toast, setToast] = useState<string | null>(null);
@@ -194,12 +244,29 @@ export const App: React.FC = () => {
         const stored = await chrome.storage.local.get(STORAGE_KEY_CONFIG);
         const saved = stored?.[STORAGE_KEY_CONFIG] as Partial<AuditRuleConfig> | undefined;
         if (mounted && saved) {
+          const mergedBrandColors =
+            saved.brandProfile?.brandColors && saved.brandProfile.brandColors.length > 0
+              ? saved.brandProfile.brandColors
+              : (DEFAULT_AUDIT_CONFIG.brandProfile?.brandColors ?? DEFAULT_BRAND_COLORS);
+          const mergedProductType: ProductType =
+            saved.productType ?? DEFAULT_AUDIT_CONFIG.productType ?? 'management-app';
+          const mergedEcommerce =
+            saved.ecommerceMode ?? mergedProductType === 'ecommerce';
           const merged: AuditRuleConfig = {
             ...DEFAULT_AUDIT_CONFIG,
             ...saved,
+            productType: mergedProductType,
+            ecommerceMode: mergedEcommerce,
+            brandProfile: {
+              ...(DEFAULT_AUDIT_CONFIG.brandProfile ?? { brandColors: DEFAULT_BRAND_COLORS }),
+              ...(saved.brandProfile ?? {}),
+              brandColors: mergedBrandColors,
+            },
           };
           setConfig(merged);
           setFontsInput(merged.allowedFonts.join(', '));
+          setBrandNameInput(merged.brandProfile?.brandName ?? '');
+          setBrandColorsInput(mergedBrandColors.join(', '));
         }
       } catch {
         // Fallback to default config
@@ -375,22 +442,56 @@ export const App: React.FC = () => {
     return Boolean(report?.zk7.detected || report?.issues.some((i) => Boolean(i.zkWidgetClass)));
   }, [report]);
 
+  const groupIssueCounts = useMemo(() => {
+    const counts: Record<ChecklistGroup, number> = {
+      UI_01: 0,
+      UI_02: 0,
+      UI_03: 0,
+      UI_04: 0,
+      UI_05: 0,
+      UI_06: 0,
+      UI_07: 0,
+      UI_08: 0,
+    };
+    if (!report) return counts;
+    if (report.summary.checklistSummary && report.summary.checklistSummary.length > 0) {
+      for (const item of report.summary.checklistSummary) {
+        counts[item.group] = item.autoIssues + item.semiAutoIssues;
+      }
+      return counts;
+    }
+    for (const issue of report.issues) {
+      if (issue.checklistGroup && counts[issue.checklistGroup] !== undefined) {
+        counts[issue.checklistGroup] += 1;
+      }
+    }
+    return counts;
+  }, [report]);
+
+  const parsedPreviewColors = useMemo(
+    () => parseHexColors(brandColorsInput),
+    [brandColorsInput],
+  );
+
   const filteredIssues = useMemo(() => {
     if (!report) return [];
     const q = searchQuery.trim().toLowerCase();
     return report.issues.filter((issue) => {
+      if (groupFilter !== 'all' && issue.checklistGroup !== groupFilter) return false;
       if (categoryFilter !== 'all' && issue.category !== categoryFilter) return false;
       if (zkOnlyFilter && !issue.zkWidgetClass) return false;
       if (!q) return true;
       return (
         issue.selector.toLowerCase().includes(q) ||
         (issue.zkWidgetClass?.toLowerCase().includes(q) ?? false) ||
+        (issue.checklistCode?.toLowerCase().includes(q) ?? false) ||
+        (issue.checklistGroup?.toLowerCase().includes(q) ?? false) ||
         issue.title.toLowerCase().includes(q) ||
         issue.currentValue.toLowerCase().includes(q) ||
         issue.textSnippet.toLowerCase().includes(q)
       );
     });
-  }, [categoryFilter, report, searchQuery, zkOnlyFilter]);
+  }, [categoryFilter, groupFilter, report, searchQuery, zkOnlyFilter]);
 
   const handleCopyConfig = useCallback(async () => {
     if (!currentExportFile) return;
@@ -427,6 +528,19 @@ export const App: React.FC = () => {
     showToast(`Đã tải ${filename}`);
   }, [report, showToast]);
 
+  const handleProductTypeChange = useCallback((productType: ProductType) => {
+    const isEcommerce = productType === 'ecommerce';
+    setConfig((prev) => ({
+      ...prev,
+      productType,
+      ecommerceMode: isEcommerce,
+      brandProfile: {
+        ...(prev.brandProfile ?? { brandColors: DEFAULT_BRAND_COLORS }),
+        requireBctFooter: isEcommerce,
+      },
+    }));
+  }, []);
+
   const handleSaveSettings = useCallback(
     async (andRescan: boolean) => {
       const parsedFonts = fontsInput
@@ -434,13 +548,32 @@ export const App: React.FC = () => {
         .map((s) => s.trim())
         .filter(Boolean);
 
+      const parsedColors = parseHexColors(brandColorsInput);
+      const nextBrandColors =
+        parsedColors.length > 0
+          ? parsedColors
+          : (DEFAULT_AUDIT_CONFIG.brandProfile?.brandColors ?? DEFAULT_BRAND_COLORS);
+      const nextProductType: ProductType = config.productType ?? 'management-app';
+      const isEcommerce = nextProductType === 'ecommerce';
+      const trimmedBrandName = brandNameInput.trim();
+
       const nextConfig: AuditRuleConfig = {
         ...config,
         allowedFonts: parsedFonts.length > 0 ? parsedFonts : DEFAULT_AUDIT_CONFIG.allowedFonts,
+        productType: nextProductType,
+        ecommerceMode: isEcommerce,
+        brandProfile: {
+          ...(config.brandProfile ?? { brandColors: nextBrandColors }),
+          brandName: trimmedBrandName || undefined,
+          brandColors: nextBrandColors,
+          requireBctFooter: isEcommerce,
+        },
       };
 
       setConfig(nextConfig);
       setFontsInput(nextConfig.allowedFonts.join(', '));
+      setBrandNameInput(trimmedBrandName);
+      setBrandColorsInput(nextBrandColors.join(', '));
 
       try {
         await chrome.storage.local.set({ [STORAGE_KEY_CONFIG]: nextConfig });
@@ -454,12 +587,15 @@ export const App: React.FC = () => {
         showToast('Đã lưu cài đặt kiểm định');
       }
     },
-    [config, fontsInput, restrictedPage, runScan, showToast],
+    [brandColorsInput, brandNameInput, config, fontsInput, restrictedPage, runScan, showToast],
   );
 
   const handleResetSettings = useCallback(async () => {
+    const defaultColors = DEFAULT_AUDIT_CONFIG.brandProfile?.brandColors ?? DEFAULT_BRAND_COLORS;
     setConfig(DEFAULT_AUDIT_CONFIG);
     setFontsInput(DEFAULT_AUDIT_CONFIG.allowedFonts.join(', '));
+    setBrandNameInput(DEFAULT_AUDIT_CONFIG.brandProfile?.brandName ?? '');
+    setBrandColorsInput(defaultColors.join(', '));
     try {
       await chrome.storage.local.set({ [STORAGE_KEY_CONFIG]: DEFAULT_AUDIT_CONFIG });
     } catch {
@@ -469,6 +605,7 @@ export const App: React.FC = () => {
   }, [showToast]);
 
   const jumpToCategory = (cat: IssueCategory) => {
+    setGroupFilter('all');
     setCategoryFilter((prev) => (prev === cat ? 'all' : cat));
     setActiveTab('issues');
   };
@@ -716,25 +853,62 @@ export const App: React.FC = () => {
             /* Issues Filter + List */
             <>
               <div className="filter-bar">
+                {/* Sprint 2: 8 Checklist Group Filter Pills (UI_01..UI_08) */}
+                <div className="group-pills" role="group" aria-label="Lọc theo nhóm tiêu chí UI_01 đến UI_08">
+                  <button
+                    type="button"
+                    className={`group-pill ${groupFilter === 'all' ? 'is-active' : ''}`}
+                    onClick={() => setGroupFilter('all')}
+                  >
+                    <span>Tất cả</span>
+                    <span className="group-pill-count">{report.issues.length}</span>
+                  </button>
+                  {ALL_CHECKLIST_GROUPS.map((group) => {
+                    const meta = CHECKLIST_GROUP_META[group];
+                    const count = groupIssueCounts[group] ?? 0;
+                    const isActive = groupFilter === group;
+                    return (
+                      <button
+                        key={group}
+                        type="button"
+                        className={`group-pill ${count > 0 ? 'has-issues' : 'is-zero'} ${
+                          isActive ? 'is-active' : ''
+                        }`}
+                        style={
+                          {
+                            '--group-color': meta.signalColor,
+                            '--group-bg': meta.bgTint,
+                          } as React.CSSProperties
+                        }
+                        title={`${group} — ${meta.label} (${count} mục)`}
+                        onClick={() =>
+                          setGroupFilter((prev) => (prev === group ? 'all' : group))
+                        }
+                      >
+                        <span className="group-pill-code">{group}</span>
+                        <span className="group-pill-count">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Quick Sprint 1 Category + ZK 7 Filters */}
                 <div className="filter-pills">
                   <button
                     type="button"
-                    className={`pill-btn ${categoryFilter === 'all' ? 'is-active' : ''}`}
-                    onClick={() => setCategoryFilter('all')}
-                  >
-                    Tất cả ({report.issues.length})
-                  </button>
-                  <button
-                    type="button"
                     className={`pill-btn pill-wcag ${categoryFilter === 'wcag' ? 'is-active' : ''}`}
-                    onClick={() => setCategoryFilter('wcag')}
+                    onClick={() =>
+                      setCategoryFilter((prev) => (prev === 'wcag' ? 'all' : 'wcag'))
+                    }
                   >
                     WCAG ({report.summary.byCategory.wcag})
                   </button>
                   <button
                     type="button"
                     className={`pill-btn pill-font ${categoryFilter === 'font' ? 'is-active' : ''}`}
-                    onClick={() => setCategoryFilter('font')}
+                    onClick={() =>
+                      setCategoryFilter((prev) => (prev === 'font' ? 'all' : 'font'))
+                    }
                   >
                     Font ({report.summary.byCategory.font})
                   </button>
@@ -743,7 +917,9 @@ export const App: React.FC = () => {
                     className={`pill-btn pill-spacing ${
                       categoryFilter === 'spacing' ? 'is-active' : ''
                     }`}
-                    onClick={() => setCategoryFilter('spacing')}
+                    onClick={() =>
+                      setCategoryFilter((prev) => (prev === 'spacing' ? 'all' : 'spacing'))
+                    }
                   >
                     Spacing ({report.summary.byCategory.spacing})
                   </button>
@@ -765,7 +941,7 @@ export const App: React.FC = () => {
                     className="search-input"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Tìm .z-button, selector hoặc giá trị..."
+                    placeholder="Tìm .z-button, UI_04.2, tiêu đề, selector..."
                   />
                 </div>
               </div>
@@ -777,6 +953,7 @@ export const App: React.FC = () => {
                     type="button"
                     className="btn-secondary"
                     onClick={() => {
+                      setGroupFilter('all');
                       setCategoryFilter('all');
                       setZkOnlyFilter(false);
                       setSearchQuery('');
@@ -789,20 +966,43 @@ export const App: React.FC = () => {
                 <div className="issues-list">
                   {filteredIssues.map((issue) => {
                     const isSelected = issue.id === selectedIssueId;
+                    const groupMeta = CHECKLIST_GROUP_META[issue.checklistGroup];
+                    const accentColor = groupMeta?.signalColor ?? '#1D4ED8';
+                    const accentBg = groupMeta?.bgTint ?? '#EFF6FF';
+
                     return (
                       <button
                         key={issue.id}
                         type="button"
-                        className={`issue-card cat-${issue.category} ${
-                          isSelected ? 'is-selected' : ''
-                        }`}
+                        className={`issue-card ${isSelected ? 'is-selected' : ''}`}
+                        style={{ '--issue-accent': accentColor } as React.CSSProperties}
                         onClick={() => void handleFocusIssue(issue)}
                       >
                         <div className="issue-card-top">
                           <div className="issue-tags">
-                            <span className={`cat-badge cat-${issue.category}`}>
-                              {formatCategoryLabel(issue.category)}
+                            <span
+                              className="code-badge"
+                              style={{
+                                background: accentBg,
+                                color: accentColor,
+                                borderColor: `${accentColor}33`,
+                              }}
+                              title={
+                                groupMeta
+                                  ? `${issue.checklistCode} · ${groupMeta.label}`
+                                  : formatCategoryLabel(issue.category)
+                              }
+                            >
+                              {issue.checklistCode || formatCategoryLabel(issue.category)}
                             </span>
+                            {issue.verificationMode === 'semi-auto' && (
+                              <span
+                                className="qa-review-badge"
+                                title="Tiêu chí bán tự động — cần QA xác nhận thêm"
+                              >
+                                Cần QA duyệt
+                              </span>
+                            )}
                             {issue.zkWidgetClass && (
                               <span className="zk-widget-pill" title={issue.zkWidgetClass}>
                                 {issue.zkWidgetClass}
@@ -987,6 +1187,78 @@ export const App: React.FC = () => {
                 <FileJson size={14} />
                 <span>Tải JSON Snapshot</span>
               </button>
+            </section>
+
+            <section className="studio-card">
+              <h3 className="card-title">
+                <Palette size={15} color="#1D4ED8" />
+                <span>Thương hiệu & Loại sản phẩm</span>
+              </h3>
+
+              <div className="field-group">
+                <label className="field-label">Loại sản phẩm</label>
+                <div className="segmented segmented-3">
+                  {PRODUCT_TYPE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`seg-btn seg-btn-compact ${
+                        (config.productType ?? 'management-app') === opt.value ? 'is-active' : ''
+                      }`}
+                      onClick={() => handleProductTypeChange(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {(config.productType ?? 'management-app') === 'ecommerce' && (
+                  <p className="field-hint">
+                    Tự động bật kiểm tra liên kết Bộ Công Thương (<code>online.gov.vn</code> — UI_01.4).
+                  </p>
+                )}
+              </div>
+
+              <div className="field-group">
+                <label className="field-label" htmlFor="brand-name-input">
+                  Tên thương hiệu (tùy chọn)
+                </label>
+                <input
+                  id="brand-name-input"
+                  type="text"
+                  className="text-input text-input-sans"
+                  value={brandNameInput}
+                  onChange={(e) => setBrandNameInput(e.target.value)}
+                  placeholder="VD: VietERP, Cổng dịch vụ công..."
+                />
+              </div>
+
+              <div className="field-group">
+                <div className="field-label-row">
+                  <label className="field-label" htmlFor="brand-colors-input">
+                    Màu thương hiệu (Hex, phẩy cách)
+                  </label>
+                  {parsedPreviewColors.length > 0 && (
+                    <span className="brand-swatches" aria-label="Xem trước màu thương hiệu">
+                      {parsedPreviewColors.slice(0, 6).map((hex) => (
+                        <span
+                          key={hex}
+                          className="brand-swatch-dot"
+                          style={{ background: hex }}
+                          title={hex}
+                        />
+                      ))}
+                    </span>
+                  )}
+                </div>
+                <input
+                  id="brand-colors-input"
+                  type="text"
+                  className="text-input"
+                  value={brandColorsInput}
+                  onChange={(e) => setBrandColorsInput(e.target.value)}
+                  placeholder="#1D4ED8, #0F172A, #DC2626"
+                />
+              </div>
             </section>
 
             <section className="studio-card">

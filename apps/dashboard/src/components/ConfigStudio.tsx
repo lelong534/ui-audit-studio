@@ -1,10 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ALL_CHECKLIST_GROUPS,
+  CHECKLIST_GROUP_META,
   DEFAULT_AUDIT_CONFIG,
   exportAllConfigs,
   type AuditReport,
   type AuditRuleConfig,
+  type ChecklistGroup,
   type ExportFormat,
+  type ProductType,
   type WcagLevel,
 } from '@ui-audit/core';
 import { Check, Copy, Download, RotateCcw, Sliders } from 'lucide-react';
@@ -35,18 +39,46 @@ const INTEGRATION_HINTS: Record<ExportFormat, { path: string; note: string }> = 
   },
 };
 
+const PRODUCT_TYPE_OPTIONS: Array<{ value: ProductType; label: string }> = [
+  { value: 'management-app', label: 'App quản lý' },
+  { value: 'portal', label: 'Portal' },
+  { value: 'ecommerce', label: 'Thương mại điện tử' },
+];
+
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function parseHexList(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => HEX_COLOR_RE.test(s));
+}
+
 export const ConfigStudio: React.FC<ConfigStudioProps> = ({
   report,
   config,
   onApplyConfig,
   onToast,
 }) => {
+  const [productType, setProductType] = useState<ProductType>(
+    config.productType ?? 'management-app',
+  );
+  const [brandName, setBrandName] = useState<string>(config.brandProfile?.brandName ?? '');
+  const [brandColorsInput, setBrandColorsInput] = useState<string>(
+    (config.brandProfile?.brandColors ?? ['#1D4ED8', '#0F172A']).join(', '),
+  );
+  const [enabledGroups, setEnabledGroups] = useState<ChecklistGroup[]>(
+    config.enabledChecklistGroups ?? [...ALL_CHECKLIST_GROUPS],
+  );
+
   const [fontsInput, setFontsInput] = useState(config.allowedFonts.join(', '));
   const [spacingBase, setSpacingBase] = useState<number>(config.spacingBaseUnit);
   const [wcagLevel, setWcagLevel] = useState<WcagLevel>(config.wcagLevel);
   const [zk7Mode, setZk7Mode] = useState<boolean>(config.zk7Mode);
   const [activeFormat, setActiveFormat] = useState<ExportFormat>('zk7-less');
   const [copiedFormat, setCopiedFormat] = useState<ExportFormat | null>(null);
+
+  const parsedBrandColors = useMemo(() => parseHexList(brandColorsInput), [brandColorsInput]);
 
   const exportedFiles = useMemo(() => {
     if (!report) return [];
@@ -56,14 +88,35 @@ export const ConfigStudio: React.FC<ConfigStudioProps> = ({
   const currentFile =
     exportedFiles.find((f) => f.format === activeFormat) ?? exportedFiles[0] ?? null;
 
+  const toggleGroup = (group: ChecklistGroup) => {
+    setEnabledGroups((prev) =>
+      prev.includes(group) ? prev.filter((g) => g !== group) : [...prev, group],
+    );
+  };
+
   const handleSaveRules = () => {
     const parsedFonts = fontsInput
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const effectiveBrandColors =
+      parsedBrandColors.length > 0 ? parsedBrandColors : ['#1D4ED8', '#0F172A'];
+    const effectiveGroups =
+      enabledGroups.length > 0 ? enabledGroups : [...ALL_CHECKLIST_GROUPS];
+    const isEcommerce = productType === 'ecommerce';
+
     const nextConfig: AuditRuleConfig = {
       ...config,
+      productType,
+      ecommerceMode: isEcommerce,
+      brandProfile: {
+        ...config.brandProfile,
+        brandName: brandName.trim() || undefined,
+        brandColors: effectiveBrandColors,
+        requireBctFooter: isEcommerce,
+      },
+      enabledChecklistGroups: effectiveGroups,
       allowedFonts: parsedFonts.length > 0 ? parsedFonts : DEFAULT_AUDIT_CONFIG.allowedFonts,
       spacingBaseUnit: spacingBase,
       allowedSpacingScale:
@@ -75,10 +128,16 @@ export const ConfigStudio: React.FC<ConfigStudioProps> = ({
     };
 
     onApplyConfig(nextConfig);
-    onToast('Đã áp dụng bộ quy tắc & quét lại Sandbox');
+    onToast('Đã áp dụng cài đặt UI_01→UI_08 & quét lại Sandbox');
   };
 
   const handleResetDefaults = () => {
+    setProductType(DEFAULT_AUDIT_CONFIG.productType ?? 'management-app');
+    setBrandName('');
+    setBrandColorsInput(
+      (DEFAULT_AUDIT_CONFIG.brandProfile?.brandColors ?? ['#1D4ED8', '#0F172A']).join(', '),
+    );
+    setEnabledGroups([...ALL_CHECKLIST_GROUPS]);
     setFontsInput(DEFAULT_AUDIT_CONFIG.allowedFonts.join(', '));
     setSpacingBase(DEFAULT_AUDIT_CONFIG.spacingBaseUnit);
     setWcagLevel(DEFAULT_AUDIT_CONFIG.wcagLevel);
@@ -113,16 +172,143 @@ export const ConfigStudio: React.FC<ConfigStudioProps> = ({
 
   return (
     <div className="config-grid">
-      {/* Left: Editable Rule Settings */}
+      {/* Left: Editable Rule Settings (Sprint 1 + Sprint 2) */}
       <section className="card">
         <div className="card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Sliders size={16} color="#1d4ed8" />
-            <h2 className="card-title">Cấu hình Quy tắc Kiểm định</h2>
+            <h2 className="card-title">Cài đặt Kiểm định (UI_01 → UI_08)</h2>
           </div>
         </div>
 
         <div className="card-body form-stack">
+          {/* Product Type */}
+          <div>
+            <span className="field-label">Loại sản phẩm (Product Type)</span>
+            <div className="segmented-control segmented-3">
+              {PRODUCT_TYPE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`seg-btn ${productType === opt.value ? 'active' : ''}`}
+                  onClick={() => setProductType(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <p className="field-hint">
+              {productType === 'ecommerce'
+                ? 'Chế độ TMĐT: Tự động bật kiểm tra dấu Bộ Công Thương online.gov.vn (UI_01.4).'
+                : productType === 'management-app'
+                  ? 'App quản lý: Bắt buộc font Sans-serif (UI_05.2) và bỏ qua kiểm tra footer TMĐT.'
+                  : 'Portal: Cho phép linh hoạt font chữ nội dung, bỏ qua kiểm tra footer TMĐT.'}
+            </p>
+          </div>
+
+          {/* Brand Profile */}
+          <div className="settings-subgroup">
+            <span className="field-label" style={{ marginBottom: 8 }}>
+              Hồ sơ Thương hiệu (Brand Profile)
+            </span>
+
+            <div style={{ marginBottom: 10 }}>
+              <label className="field-sublabel" htmlFor="brand-name-input">
+                Tên thương hiệu
+              </label>
+              <input
+                id="brand-name-input"
+                type="text"
+                className="input-field"
+                value={brandName}
+                onChange={(e) => setBrandName(e.target.value)}
+                placeholder="VD: Minh Long ERP / Viettel Portal"
+              />
+            </div>
+
+            <div>
+              <label className="field-sublabel" htmlFor="brand-colors-input">
+                Màu thương hiệu (Hex, cách nhau dấu phẩy)
+              </label>
+              <input
+                id="brand-colors-input"
+                type="text"
+                className="input-field mono"
+                value={brandColorsInput}
+                onChange={(e) => setBrandColorsInput(e.target.value)}
+                placeholder="#1D4ED8, #0F172A"
+              />
+              <div className="brand-swatch-row">
+                {parsedBrandColors.length > 0 ? (
+                  parsedBrandColors.map((hex, idx) => (
+                    <span key={`${hex}-${idx}`} className="brand-swatch-chip mono">
+                      <span
+                        className="swatch-box"
+                        style={{ backgroundColor: hex }}
+                        aria-hidden="true"
+                      />
+                      {hex.toUpperCase()}
+                    </span>
+                  ))
+                ) : (
+                  <span className="field-hint" style={{ margin: 0 }}>
+                    Nhập mã Hex hợp lệ (vd: #1D4ED8, #0F172A) để dùng cho tiêu chí UI_01.1.
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Checklist Groups UI_01..UI_08 */}
+          <div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 6,
+              }}
+            >
+              <span className="field-label" style={{ marginBottom: 0 }}>
+                Nhóm tiêu chí bật ({enabledGroups.length}/8)
+              </span>
+              <button
+                type="button"
+                className="btn-clear-filter"
+                onClick={() => setEnabledGroups([...ALL_CHECKLIST_GROUPS])}
+              >
+                Chọn tất cả
+              </button>
+            </div>
+            <div className="group-checkbox-grid">
+              {ALL_CHECKLIST_GROUPS.map((group) => {
+                const meta = CHECKLIST_GROUP_META[group];
+                const checked = enabledGroups.includes(group);
+                return (
+                  <label
+                    key={group}
+                    className={`group-check-item ${checked ? 'checked' : ''}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleGroup(group)}
+                    />
+                    <span
+                      className="group-check-dot"
+                      style={{ backgroundColor: meta.signalColor }}
+                    />
+                    <span className="mono" style={{ fontSize: 11, fontWeight: 700 }}>
+                      {group}
+                    </span>
+                    <span className="group-check-label">{meta.shortLabel}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Sprint 1 Rules */}
           <div>
             <label className="field-label" htmlFor="allowed-fonts-input">
               Danh sách Font cho phép

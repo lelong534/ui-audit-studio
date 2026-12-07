@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { AuditIssue, IssueCategory } from '@ui-audit/core';
+import { CHECKLIST_GROUP_META, type AuditIssue } from '@ui-audit/core';
 import { Eye, EyeOff, Layers, Sparkles } from 'lucide-react';
 
 interface Zk7SandboxProps {
@@ -19,18 +19,6 @@ interface OverlayBox {
   width: number;
   height: number;
 }
-
-const CATEGORY_COLOR: Record<IssueCategory, string> = {
-  wcag: '#dc2626',
-  font: '#d97706',
-  spacing: '#4f46e5',
-};
-
-const CATEGORY_SHORT: Record<IssueCategory, string> = {
-  wcag: 'WCAG',
-  font: 'Font',
-  spacing: 'Spacing',
-};
 
 export const Zk7Sandbox: React.FC<Zk7SandboxProps> = ({
   sandboxRef,
@@ -114,9 +102,10 @@ export const Zk7Sandbox: React.FC<Zk7SandboxProps> = ({
           <div>
             <h2 className="card-title">Môi trường Mô phỏng ZK 7 Enterprise (Sandbox DOM thật)</h2>
             <div style={{ fontSize: 12, color: '#64748b' }}>
-              Chứa các widget <span className="mono">.z-menubar</span>,{' '}
-              <span className="mono">.z-window</span>, <span className="mono">.z-listbox</span>,{' '}
-              <span className="mono">.z-button</span>, <span className="mono">.z-label</span> với lỗi kế thừa thực tế
+              Mô phỏng đầy đủ lỗi <span className="mono">UI_01 → UI_08</span> trên{' '}
+              <span className="mono">.z-menubar</span>, <span className="mono">.z-window</span>,{' '}
+              <span className="mono">.z-textbox</span>, <span className="mono">.z-button</span>,{' '}
+              <span className="mono">.z-listbox</span>
             </div>
           </div>
         </div>
@@ -164,7 +153,7 @@ export const Zk7Sandbox: React.FC<Zk7SandboxProps> = ({
                 <span className="z-menubar-user">Nhân viên: nguyen.van.an@corp.vn</span>
               </div>
 
-              {/* ZK 7 Toolbar */}
+              {/* ZK 7 Toolbar — includes <32px control (UI_02.2), height mismatch (UI_06.1), 2 competing primary buttons (UI_07.3) */}
               <div className="z-toolbar">
                 <div className="z-toolbar-group">
                   <input
@@ -184,6 +173,12 @@ export const Zk7Sandbox: React.FC<Zk7SandboxProps> = ({
                   <button type="button" className="z-button">
                     Xuất Excel
                   </button>
+                  <button
+                    type="button"
+                    className="z-button z-button-primary z-button-secondary-fix"
+                  >
+                    Duyệt hàng loạt
+                  </button>
                   <button type="button" className="z-button z-button-primary">
                     + Tạo đơn mới
                   </button>
@@ -193,7 +188,10 @@ export const Zk7Sandbox: React.FC<Zk7SandboxProps> = ({
               {/* ZK 7 Window */}
               <div className="z-window">
                 <div className="z-window-header">
-                  <span>Thông tin Khách hàng &amp; Cập nhật nhanh</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span>Thông tin Khách hàng &amp; Cập nhật nhanh</span>
+                    <span className="z-neon-badge">Ưu tiên · Mới</span>
+                  </div>
                   <span className="z-window-sub">Mã phiên: ZK7-ORD-2026</span>
                 </div>
                 <div className="z-window-content">
@@ -233,6 +231,15 @@ export const Zk7Sandbox: React.FC<Zk7SandboxProps> = ({
                         value="Trần Thị Bích Ngọc"
                       />
                     </div>
+                  </div>
+
+                  {/* Sprint 2 Typography & Tight Padding Box (UI_03.2, UI_05.3, UI_05.4, UI_05.5) */}
+                  <div className="z-info-box">
+                    <p className="z-desc-paragraph">
+                      Hệ thống tự động đối chiếu hạn mức công nợ và đồng bộ chứng từ hóa đơn điện tử
+                      VAT vào lúc 17:30 mỗi ngày làm việc. Vui lòng kiểm tra mã số thuế trước khi
+                      chuyển trạng thái sang phê duyệt xuất kho.
+                    </p>
                   </div>
 
                   <div className="z-label-note">
@@ -303,20 +310,23 @@ export const Zk7Sandbox: React.FC<Zk7SandboxProps> = ({
             <div className="sandbox-overlay-layer" data-ui-audit-ignore="true">
               {boxes.map((box) => {
                 const isSelected = box.issue.id === selectedIssueId;
-                const color = CATEGORY_COLOR[box.issue.category];
+                const groupMeta = CHECKLIST_GROUP_META[box.issue.checklistGroup];
+                const color = groupMeta.signalColor;
                 return (
                   <div
                     key={box.issue.id}
                     data-ui-audit-ignore="true"
-                    className={`sandbox-box cat-${box.issue.category}-box ${isSelected ? 'selected' : ''}`}
+                    className={`sandbox-box ${isSelected ? 'selected' : ''}`}
                     style={{
                       top: box.top,
                       left: box.left,
                       width: box.width,
                       height: box.height,
+                      borderColor: color,
+                      backgroundColor: `${color}12`,
                     }}
                     onClick={() => onSelectIssue(box.issue.id)}
-                    title={`${CATEGORY_SHORT[box.issue.category]}: ${box.issue.title}`}
+                    title={`${box.issue.checklistCode} (${groupMeta.shortLabel}): ${box.issue.title}`}
                   >
                     {isSelected && (
                       <div
@@ -324,7 +334,7 @@ export const Zk7Sandbox: React.FC<Zk7SandboxProps> = ({
                         data-ui-audit-ignore="true"
                         style={{ backgroundColor: color }}
                       >
-                        {CATEGORY_SHORT[box.issue.category]}
+                        {box.issue.checklistCode}
                         {box.issue.zkWidgetClass ? ` · ${box.issue.zkWidgetClass}` : ''}
                         {box.issue.contrast ? ` · ${box.issue.contrast.ratio.toFixed(2)}:1` : ''}
                       </div>

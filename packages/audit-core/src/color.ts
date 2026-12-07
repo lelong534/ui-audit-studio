@@ -5,6 +5,15 @@ export interface RgbaColor {
   a: number;
 }
 
+export interface HslColor {
+  /** Hue in degrees [0, 360) */
+  h: number;
+  /** Saturation in percentage [0, 100] */
+  s: number;
+  /** Lightness in percentage [0, 100] */
+  l: number;
+}
+
 export interface SuggestedColorResult {
   color: RgbaColor;
   hex: string;
@@ -296,4 +305,151 @@ export function suggestAccessibleForeground(
     hex: rgbToHex(bestColor),
     ratio: Number(bestRatio.toFixed(2)),
   };
+}
+
+/**
+ * Convert RGB (0-255) to HSL (h: 0-360, s: 0-100, l: 0-100).
+ */
+export function rgbToHsl(color: RgbaColor): HslColor {
+  const r = clampByte(color.r) / 255;
+  const g = clampByte(color.g) / 255;
+  const b = clampByte(color.b) / 255;
+
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  const l = (max + min) / 2;
+
+  let h = 0;
+  let s = 0;
+
+  if (delta !== 0) {
+    s = delta / (1 - Math.abs(2 * l - 1));
+    if (max === r) {
+      h = ((g - b) / delta) % 6;
+    } else if (max === g) {
+      h = (b - r) / delta + 2;
+    } else {
+      h = (r - g) / delta + 4;
+    }
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+
+  return {
+    h: Number(h.toFixed(1)),
+    s: Number((s * 100).toFixed(1)),
+    l: Number((l * 100).toFixed(1)),
+  };
+}
+
+/**
+ * Convert HSL (h: 0-360, s: 0-100, l: 0-100) to RGBA.
+ */
+export function hslToRgb(hsl: HslColor, a = 1): RgbaColor {
+  const h = ((hsl.h % 360) + 360) % 360;
+  const s = Math.max(0, Math.min(100, hsl.s)) / 100;
+  const l = Math.max(0, Math.min(100, hsl.l)) / 100;
+
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+
+  if (h < 60) {
+    r1 = c;
+    g1 = x;
+  } else if (h < 120) {
+    r1 = x;
+    g1 = c;
+  } else if (h < 180) {
+    g1 = c;
+    b1 = x;
+  } else if (h < 240) {
+    g1 = x;
+    b1 = c;
+  } else if (h < 300) {
+    r1 = x;
+    b1 = c;
+  } else {
+    r1 = c;
+    b1 = x;
+  }
+
+  return {
+    r: clampByte((r1 + m) * 255),
+    g: clampByte((g1 + m) * 255),
+    b: clampByte((b1 + m) * 255),
+    a: clampAlpha(a),
+  };
+}
+
+/**
+ * Perceptually weighted RGB Euclidean distance (redmean approximation).
+ * Range: 0 (identical) to ~765 (black vs white).
+ */
+export function colorDistance(c1: RgbaColor, c2: RgbaColor): number {
+  const rMean = (c1.r + c2.r) / 2;
+  const dr = c1.r - c2.r;
+  const dg = c1.g - c2.g;
+  const db = c1.b - c2.b;
+  const weightR = 2 + rMean / 256;
+  const weightG = 4;
+  const weightB = 2 + (255 - rMean) / 256;
+  return Number(Math.sqrt(weightR * dr * dr + weightG * dg * dg + weightB * db * db).toFixed(2));
+}
+
+/**
+ * True if color is neutral (saturation < 15% or near-white / near-black).
+ */
+export function isNeutralColor(color: RgbaColor): boolean {
+  const { s, l } = rgbToHsl(color);
+  return s < 15 || l <= 8 || l >= 95;
+}
+
+/**
+ * True if color is neon / over-saturated (S >= 90% and mid lightness 42-62%).
+ */
+export function isNeonColor(color: RgbaColor): boolean {
+  const { s, l } = rgbToHsl(color);
+  return s >= 90 && l >= 42 && l <= 62;
+}
+
+/**
+ * True if color is a non-neutral warm tone (red, orange, yellow, crimson).
+ */
+export function isWarmColor(color: RgbaColor): boolean {
+  if (isNeutralColor(color)) return false;
+  const { h } = rgbToHsl(color);
+  return h <= 65 || h >= 320;
+}
+
+/**
+ * True if color is a non-neutral cool tone (green, teal, cyan, blue).
+ */
+export function isCoolColor(color: RgbaColor): boolean {
+  if (isNeutralColor(color)) return false;
+  const { h } = rgbToHsl(color);
+  return h >= 80 && h <= 260;
+}
+
+/**
+ * True if color falls in a semantic red / danger range.
+ */
+export function isRedDangerColor(color: RgbaColor): boolean {
+  if (isNeutralColor(color)) return false;
+  const { h, s, l } = rgbToHsl(color);
+  return (h <= 25 || h >= 335) && s >= 45 && l >= 20 && l <= 65;
+}
+
+/**
+ * True if color falls in a semantic green / success range.
+ */
+export function isGreenSuccessColor(color: RgbaColor): boolean {
+  if (isNeutralColor(color)) return false;
+  const { h, s, l } = rgbToHsl(color);
+  return h >= 85 && h <= 165 && s >= 35 && l >= 20 && l <= 62;
 }
