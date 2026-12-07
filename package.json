@@ -1,0 +1,23 @@
+{
+  "name": "ui-audit-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "UI Audit Studio — Quét sai lệch font, độ tương phản WCAG 2.1, khoảng cách ngoài hệ thống, hỗ trợ ZK 7 Framework (LESS/CSS Override) và báo cáo HTML/PDF.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:dashboard": "npm --workspace=apps/dashboard run dev",
+    "build": "npm --workspace=packages/audit-core run build && npm --workspace=apps/extension run build && npm --workspace=apps/dashboard run build",
+    "build:core": "npm --workspace=packages/audit-core run build",
+    "build:extension": "npm --workspace=apps/extension run build",
+    "build:dashboard": "npm --workspace=apps/dashboard run build",
+    "test": "npm --workspace=packages/audit-core run test",
+    "typecheck": "npm --workspace=packages/audit-core run typecheck && npm --workspace=apps/extension run typecheck && npm --workspace=apps/dashboard run typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

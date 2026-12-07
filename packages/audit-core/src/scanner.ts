@@ -1,0 +1,695 @@
+import {
+  compositeOver,
+  contrastRatio,
+  parseCssColor,
+  rgbToHex,
+  suggestAccessibleForeground,
+  type RgbaColor,
+} from './color.js';
+import {
+  DEFAULT_AUDIT_CONFIG,
+  type AuditIssue,
+  type AuditReport,
+  type AuditRuleConfig,
+  type FontUsageSummary,
+  type Zk7DetectionInfo,
+} from './types.js';
+
+const SKIP_TAGS = new Set([
+  'SCRIPT',
+  'STYLE',
+  'NOSCRIPT',
+  'META',
+  'LINK',
+  'HEAD',
+  'TITLE',
+  'BR',
+  'HR',
+  'SVG',
+  'PATH',
+  'DEFS',
+  'CLIPPATH',
+  'IFRAME',
+  'TEMPLATE',
+  'BASE',
+  'PARAM',
+  'SOURCE',
+  'TRACK',
+]);
+
+const SPACING_PROPS: Array<{ camel: keyof CSSStyleDeclaration; kebab: string }> = [
+  { camel: 'paddingTop', kebab: 'padding-top' },
+  { camel: 'paddingRight', kebab: 'padding-right' },
+  { camel: 'paddingBottom', kebab: 'padding-bottom' },
+  { camel: 'paddingLeft', kebab: 'padding-left' },
+  { camel: 'marginTop', kebab: 'margin-top' },
+  { camel: 'marginRight', kebab: 'margin-right' },
+  { camel: 'marginBottom', kebab: 'margin-bottom' },
+  { camel: 'marginLeft', kebab: 'margin-left' },
+  { camel: 'rowGap', kebab: 'row-gap' },
+  { camel: 'columnGap', kebab: 'column-gap' },
+];
+
+const ZK_CLASS_REGEX = /^z-[a-z0-9-]+$/i;
+const WHITE_FALLBACK: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
+
+interface WindowWithZk extends Window {
+  zk?: {
+    version?: string;
+  };
+}
+
+function getOwnerDocument(root: Document | Element): Document {
+  return root.nodeType === 9 ? (root as Document) : (root.ownerDocument ?? document);
+}
+
+function getDefaultView(doc: Document): WindowWithZk {
+  return (doc.defaultView ?? window) as WindowWithZk;
+}
+
+function extractZkClasses(el: Element): string[] {
+  const result: string[] = [];
+  if (!el.classList || el.classList.length === 0) return result;
+  for (let i = 0; i < el.classList.length; i++) {
+    const cls = el.classList[i];
+    if (ZK_CLASS_REGEX.test(cls)) {
+      result.push(`.${cls}`);
+    }
+  }
+  return result;
+}
+
+export function detectZk7(root: Document | Element = document): Zk7DetectionInfo {
+  const doc = getOwnerDocument(root);
+  const win = getDefaultView(doc);
+  const version = typeof win.zk?.version === 'string' ? win.zk.version : undefined;
+
+  const elements: Element[] = [];
+  if (root.nodeType === 1) {
+    elements.push(root as Element);
+  }
+  const descendants = root.querySelectorAll('*');
+  for (let i = 0; i < descendants.length; i++) {
+    elements.push(descendants[i]);
+  }
+
+  const widgetClassSet = new Set<string>();
+  let widgetCount = 0;
+
+  for (const el of elements) {
+    const zkClasses = extractZkClasses(el);
+    if (zkClasses.length > 0) {
+      widgetCount++;
+      for (const cls of zkClasses) {
+        widgetClassSet.add(cls);
+      }
+    }
+  }
+
+  const detected = Boolean(version) || widgetCount > 0;
+  return {
+    detected,
+    version,
+    widgetCount,
+    widgetClasses: Array.from(widgetClassSet).sort(),
+  };
+}
+
+function findNearestZkWidgetClass(el: Element, stopRoot: Document | Element): string | undefined {
+  let curr: Element | null = el;
+  while (curr) {
+    const zkClasses = extractZkClasses(curr);
+    if (zkClasses.length > 0) {
+      // Prefer a specific widget class over generic .z-page when multiple exist on same element
+      const specific = zkClasses.find((c) => c !== '.z-page');
+      return specific ?? zkClasses[0];
+    }
+    if (curr === stopRoot) break;
+    curr = curr.parentElement;
+  }
+  return undefined;
+}
+
+function isIgnoredElement(el: Element, ignoreSelectors: string[]): boolean {
+  for (const sel of ignoreSelectors) {
+    if (!sel) continue;
+    try {
+      if (el.matches(sel) || el.closest(sel)) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed user selector
+    }
+  }
+  return false;
+}
+
+function isElementVisible(el: Element, win: Window): boolean {
+  let curr: Element | null = el;
+  while (curr) {
+    if (curr.hasAttribute('hidden')) return false;
+    const style = win.getComputedStyle(curr);
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return false;
+    }
+    const opacity = parseFloat(style.opacity);
+    if (!Number.isNaN(opacity) && opacity === 0) {
+      return false;
+    }
+    curr = curr.parentElement;
+  }
+  return true;
+}
+
+function getDirectTextSnippet(el: Element): string {
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    const input = el as HTMLInputElement | HTMLTextAreaElement;
+    if (tag === 'INPUT' && input.type === 'hidden') return '';
+    const val = (input.value || input.placeholder || '').trim();
+    return val.slice(0, 80);
+  }
+
+  let text = '';
+  for (let i = 0; i < el.childNodes.length; i++) {
+    const node = el.childNodes[i];
+    if (node.nodeType === 3) {
+      const chunk = (node.textContent ?? '').trim();
+      if (chunk) {
+        text += (text ? ' ' : '') + chunk;
+      }
+    }
+  }
+  return text.slice(0, 80);
+}
+
+function getEffectiveBackground(el: Element, win: Window): RgbaColor {
+  const layers: RgbaColor[] = [];
+  let curr: Element | null = el;
+  while (curr) {
+    const style = win.getComputedStyle(curr);
+    const parsed = parseCssColor(style.backgroundColor);
+    if (parsed && parsed.a > 0) {
+      layers.push(parsed);
+      if (parsed.a >= 1) break;
+    }
+    curr = curr.parentElement;
+  }
+
+  let acc: RgbaColor = WHITE_FALLBACK;
+  for (let i = layers.length - 1; i >= 0; i--) {
+    acc = compositeOver(layers[i], acc);
+  }
+  return acc;
+}
+
+function parsePrimaryFontFamily(fontFamily: string): string {
+  if (!fontFamily) return '';
+  const first = fontFamily.split(',')[0] ?? '';
+  return first.replace(/^['"\s]+|['"\s]+$/g, '').trim();
+}
+
+function parseFontWeight(weight: string): number {
+  const lower = (weight || '').trim().toLowerCase();
+  if (lower === 'bold' || lower === 'bolder') return 700;
+  if (lower === 'normal' || lower === 'lighter' || !lower) return 400;
+  const num = parseInt(lower, 10);
+  return Number.isNaN(num) ? 400 : num;
+}
+
+function parsePx(value: unknown): number | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === 'auto' || trimmed === 'normal' || trimmed === 'none') return null;
+  if (!trimmed.endsWith('px')) return null;
+  const num = parseFloat(trimmed);
+  if (Number.isNaN(num)) return null;
+  return Number(num.toFixed(2));
+}
+
+function buildCssSelector(el: Element): string {
+  if (el.id) {
+    return `#${el.id}`;
+  }
+  const parts: string[] = [];
+  let curr: Element | null = el;
+  let depth = 0;
+
+  while (curr && curr.nodeType === 1 && depth < 4) {
+    const tag = curr.tagName.toLowerCase();
+    if (tag === 'html' || tag === 'body') {
+      parts.unshift(tag);
+      break;
+    }
+
+    if (curr.id) {
+      parts.unshift(`#${curr.id}`);
+      break;
+    }
+
+    let segment = tag;
+    const classList = Array.from(curr.classList).filter(
+      (c) => c && !c.startsWith('ui-audit-'),
+    );
+    if (classList.length > 0) {
+      // Prioritize .z-* classes
+      const zkCls = classList.find((c) => ZK_CLASS_REGEX.test(c));
+      const chosen = zkCls ? [zkCls] : classList.slice(0, 2);
+      segment += '.' + chosen.join('.');
+    }
+
+    const parent: Element | null = curr.parentElement;
+    if (parent) {
+      const sameTagSiblings = Array.from(parent.children).filter(
+        (child: Element) => child.tagName === curr!.tagName,
+      );
+      if (sameTagSiblings.length > 1) {
+        const index = sameTagSiblings.indexOf(curr) + 1;
+        segment += `:nth-of-type(${index})`;
+      }
+    }
+
+    parts.unshift(segment);
+    curr = parent;
+    depth++;
+  }
+
+  return parts.join(' > ') || el.tagName.toLowerCase();
+}
+
+function findNearestNumber(value: number, candidates: number[]): number {
+  let best = candidates[0] ?? value;
+  let bestDiff = Math.abs(value - best);
+  for (let i = 1; i < candidates.length; i++) {
+    const diff = Math.abs(value - candidates[i]);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = candidates[i];
+    }
+  }
+  return best;
+}
+
+function snapSpacingValue(
+  value: number,
+  allowedScale: number[],
+  baseUnit: number,
+): { valid: boolean; nearest: number } {
+  const tolerance = 0.25;
+  const inScale = allowedScale.some((s) => Math.abs(value - s) <= tolerance);
+  const remainder = Math.abs(value % baseUnit);
+  const isMultiple =
+    baseUnit > 0 && (remainder <= tolerance || Math.abs(remainder - baseUnit) <= tolerance);
+
+  if (inScale || isMultiple) {
+    return { valid: true, nearest: Math.round(value) };
+  }
+
+  const candidateSet = new Set<number>(allowedScale);
+  if (baseUnit > 0) {
+    const lowerMult = Math.floor(value / baseUnit) * baseUnit;
+    const upperMult = Math.ceil(value / baseUnit) * baseUnit;
+    candidateSet.add(lowerMult);
+    candidateSet.add(upperMult);
+  }
+
+  const candidates = Array.from(candidateSet).filter((n) => n >= 0);
+  let best = candidates[0] ?? Math.round(value / baseUnit) * baseUnit;
+  let bestDiff = Math.abs(value - best);
+
+  for (let i = 1; i < candidates.length; i++) {
+    const cand = candidates[i];
+    const diff = Math.abs(value - cand);
+    const isTie = Math.abs(diff - bestDiff) < 0.001;
+    if (diff < bestDiff - 0.001) {
+      best = cand;
+      bestDiff = diff;
+    } else if (isTie && baseUnit > 0) {
+      // Prefer baseUnit multiple on tie
+      const candIsMult = cand % baseUnit === 0;
+      const bestIsMult = best % baseUnit === 0;
+      if (candIsMult && !bestIsMult) {
+        best = cand;
+      }
+    }
+  }
+
+  return { valid: false, nearest: best };
+}
+
+function getElementRect(el: Element, win: Window): { top: number; left: number; width: number; height: number } | undefined {
+  if (typeof el.getBoundingClientRect !== 'function') return undefined;
+  const r = el.getBoundingClientRect();
+  return {
+    top: Math.round(r.top + (win.scrollY || 0)),
+    left: Math.round(r.left + (win.scrollX || 0)),
+    width: Math.round(r.width),
+    height: Math.round(r.height),
+  };
+}
+
+function computeGrade(score: number): 'A' | 'B' | 'C' | 'D' | 'F' {
+  if (score >= 90) return 'A';
+  if (score >= 80) return 'B';
+  if (score >= 70) return 'C';
+  if (score >= 55) return 'D';
+  return 'F';
+}
+
+function mostFrequentColor(map: Map<string, number>, fallback: string): string {
+  let winner = fallback;
+  let maxCount = 0;
+  for (const [hex, count] of map.entries()) {
+    if (count > maxCount) {
+      maxCount = count;
+      winner = hex;
+    }
+  }
+  return winner;
+}
+
+export function scanDocument(
+  root: Document | Element = document,
+  partialConfig?: Partial<AuditRuleConfig>,
+): AuditReport {
+  const config: AuditRuleConfig = {
+    ...DEFAULT_AUDIT_CONFIG,
+    ...partialConfig,
+    allowedFonts: partialConfig?.allowedFonts ?? [...DEFAULT_AUDIT_CONFIG.allowedFonts],
+    allowedFontSizes: partialConfig?.allowedFontSizes ?? [...DEFAULT_AUDIT_CONFIG.allowedFontSizes],
+    allowedSpacingScale:
+      partialConfig?.allowedSpacingScale ?? [...DEFAULT_AUDIT_CONFIG.allowedSpacingScale],
+    ignoreSelectors: partialConfig?.ignoreSelectors ?? [...DEFAULT_AUDIT_CONFIG.ignoreSelectors],
+  };
+
+  const doc = getOwnerDocument(root);
+  const win = getDefaultView(doc);
+  const zk7 = detectZk7(root);
+
+  const allowedFontsLower = new Set(config.allowedFonts.map((f) => f.trim().toLowerCase()));
+  const primaryAllowedFont = config.allowedFonts[0] ?? 'Inter';
+
+  const scanRoot: Element =
+    root.nodeType === 9 ? ((root as Document).body ?? (root as Document).documentElement) : (root as Element);
+
+  const elements: Element[] = [];
+  if (scanRoot) {
+    if (root.nodeType === 1) {
+      elements.push(scanRoot);
+    }
+    const all = scanRoot.querySelectorAll('*');
+    for (let i = 0; i < all.length; i++) {
+      elements.push(all[i]);
+    }
+  }
+
+  const issues: AuditIssue[] = [];
+  let issueSeq = 1;
+  const nextId = (prefix: string): string => `${prefix}-${issueSeq++}`;
+
+  const fontUsageMap = new Map<string, { family: string; count: number; allowed: boolean; sizes: Set<number> }>();
+  const spacingOffendersMap = new Map<number, { value: number; count: number; nearest: number }>();
+
+  const textColorCounts = new Map<string, number>();
+  const bgColorCounts = new Map<string, number>();
+  const accentColorCounts = new Map<string, number>();
+  const borderColorCounts = new Map<string, number>();
+
+  let totalElementsScanned = 0;
+
+  for (const el of elements) {
+    if (SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
+    if (isIgnoredElement(el, config.ignoreSelectors)) continue;
+    if (!isElementVisible(el, win)) continue;
+
+    totalElementsScanned++;
+    const style = win.getComputedStyle(el);
+    const selector = buildCssSelector(el);
+    const zkWidgetClass = config.zk7Mode ? findNearestZkWidgetClass(el, scanRoot) : undefined;
+    const directText = getDirectTextSnippet(el);
+    const rect = getElementRect(el, win);
+    const tagName = el.tagName.toLowerCase();
+
+    // Collect palette frequencies
+    const parsedBg = parseCssColor(style.backgroundColor);
+    if (parsedBg && parsedBg.a > 0.1) {
+      const hex = rgbToHex(parsedBg);
+      bgColorCounts.set(hex, (bgColorCounts.get(hex) ?? 0) + 1);
+      if (tagName === 'button' || tagName === 'a' || (zkWidgetClass && zkWidgetClass.includes('button'))) {
+        if (hex !== '#FFFFFF' && hex !== '#000000' && hex !== '#F9FAFB') {
+          accentColorCounts.set(hex, (accentColorCounts.get(hex) ?? 0) + 1);
+        }
+      }
+    }
+    const parsedBorder = parseCssColor(style.borderTopColor || style.borderColor);
+    const borderWidth = parsePx(style.borderTopWidth);
+    if (parsedBorder && parsedBorder.a > 0.1 && borderWidth && borderWidth > 0) {
+      const hex = rgbToHex(parsedBorder);
+      borderColorCounts.set(hex, (borderColorCounts.get(hex) ?? 0) + 1);
+    }
+
+    // 1. Typography & WCAG checks on elements with direct text
+    if (directText.length > 0) {
+      const primaryFont = parsePrimaryFontFamily(style.fontFamily);
+      const fontSize = parsePx(style.fontSize);
+
+      if (primaryFont) {
+        const lower = primaryFont.toLowerCase();
+        const isAllowed = allowedFontsLower.has(lower);
+        const existing = fontUsageMap.get(lower);
+        if (existing) {
+          existing.count++;
+          if (fontSize !== null) existing.sizes.add(fontSize);
+        } else {
+          const sizes = new Set<number>();
+          if (fontSize !== null) sizes.add(fontSize);
+          fontUsageMap.set(lower, {
+            family: primaryFont,
+            count: 1,
+            allowed: isAllowed,
+            sizes,
+          });
+        }
+
+        if (!isAllowed) {
+          const targetSel = zkWidgetClass ?? selector;
+          issues.push({
+            id: nextId('font'),
+            category: 'font',
+            severity: 'warning',
+            ruleId: 'font-family-drift',
+            title: 'Font chữ lệch chuẩn hệ thống',
+            message: `Phần tử đang dùng font "${primaryFont}" không nằm trong danh sách cho phép (${config.allowedFonts.join(', ')}).`,
+            selector,
+            tagName,
+            textSnippet: directText,
+            zkWidgetClass,
+            property: 'font-family',
+            currentValue: primaryFont,
+            recommendedValue: primaryAllowedFont,
+            fixSnippet: `${targetSel} {\n  font-family: '${primaryAllowedFont}', sans-serif;\n}`,
+            rect,
+          });
+        }
+      }
+
+      if (fontSize !== null && fontSize > 0 && config.allowedFontSizes.length > 0) {
+        const matchesScale = config.allowedFontSizes.some((s) => Math.abs(fontSize - s) <= 0.5);
+        if (!matchesScale) {
+          const nearestSize = findNearestNumber(fontSize, config.allowedFontSizes);
+          const targetSel = zkWidgetClass ?? selector;
+          issues.push({
+            id: nextId('font'),
+            category: 'font',
+            severity: 'warning',
+            ruleId: 'font-size-off-scale',
+            title: 'Cỡ chữ ngoài thang tiêu chuẩn',
+            message: `Cỡ chữ ${fontSize}px nằm ngoài thang chuẩn (${config.allowedFontSizes.join(', ')}px). Nên chuẩn hóa về ${nearestSize}px.`,
+            selector,
+            tagName,
+            textSnippet: directText,
+            zkWidgetClass,
+            property: 'font-size',
+            currentValue: `${fontSize}px`,
+            recommendedValue: `${nearestSize}px`,
+            fixSnippet: `${targetSel} {\n  font-size: ${nearestSize}px;\n}`,
+            rect,
+          });
+        }
+      }
+
+      // 2. WCAG 2.1 Contrast check
+      const fgColor = parseCssColor(style.color) ?? { r: 0, g: 0, b: 0, a: 1 };
+      const fgHex = rgbToHex(fgColor);
+      textColorCounts.set(fgHex, (textColorCounts.get(fgHex) ?? 0) + 1);
+
+      const effectiveBg = getEffectiveBackground(el, win);
+      const bgHex = rgbToHex(effectiveBg);
+      const ratio = contrastRatio(fgColor, effectiveBg);
+      const roundedRatio = Number(ratio.toFixed(2));
+
+      const effectiveFontSize = fontSize ?? 14;
+      const fontWeight = parseFontWeight(style.fontWeight);
+      const isLargeText = effectiveFontSize >= 24 || (effectiveFontSize >= 18.66 && fontWeight >= 700);
+      const requiredRatio =
+        config.wcagLevel === 'AAA' ? (isLargeText ? 4.5 : 7.0) : isLargeText ? 3.0 : 4.5;
+
+      if (ratio < requiredRatio) {
+        const suggestion = suggestAccessibleForeground(fgColor, effectiveBg, requiredRatio);
+        const targetSel = zkWidgetClass ?? selector;
+        issues.push({
+          id: nextId('wcag'),
+          category: 'wcag',
+          severity: 'error',
+          ruleId: 'wcag-contrast-fail',
+          title: `Độ tương phản chữ chưa đạt WCAG ${config.wcagLevel}`,
+          message: `Tỉ lệ tương phản ${roundedRatio}:1 thấp hơn ngưỡng ${requiredRatio}:1 (${config.wcagLevel}${isLargeText ? ' chữ lớn' : ''}). Nên đổi màu chữ sang ${suggestion.hex} (${suggestion.ratio}:1).`,
+          selector,
+          tagName,
+          textSnippet: directText,
+          zkWidgetClass,
+          property: 'color',
+          currentValue: fgHex,
+          recommendedValue: suggestion.hex,
+          fixSnippet: `${targetSel} {\n  color: ${suggestion.hex}; /* ${suggestion.ratio}:1 WCAG ${config.wcagLevel} */\n}`,
+          rect,
+          contrast: {
+            foreground: fgHex,
+            background: bgHex,
+            ratio: roundedRatio,
+            requiredRatio,
+            isLargeText,
+            suggestedForeground: suggestion.hex,
+            suggestedRatio: suggestion.ratio,
+          },
+        });
+      }
+    }
+
+    // 3. Spacing off-grid checks
+    for (const prop of SPACING_PROPS) {
+      const rawVal = style[prop.camel];
+      const px = parsePx(rawVal);
+      if (px === null || px <= 0) continue;
+
+      const snap = snapSpacingValue(px, config.allowedSpacingScale, config.spacingBaseUnit);
+      if (!snap.valid) {
+        const offender = spacingOffendersMap.get(px);
+        if (offender) {
+          offender.count++;
+        } else {
+          spacingOffendersMap.set(px, { value: px, count: 1, nearest: snap.nearest });
+        }
+
+        const targetSel = zkWidgetClass ?? selector;
+        issues.push({
+          id: nextId('spacing'),
+          category: 'spacing',
+          severity: 'warning',
+          ruleId: 'spacing-off-grid',
+          title: 'Khoảng cách lệch hệ lưới',
+          message: `Thuộc tính ${prop.kebab} đang là ${px}px, không thuộc hệ lưới ${config.spacingBaseUnit}px. Nên làm tròn về ${snap.nearest}px.`,
+          selector,
+          tagName,
+          textSnippet: directText,
+          zkWidgetClass,
+          property: prop.kebab,
+          currentValue: `${px}px`,
+          recommendedValue: `${snap.nearest}px`,
+          fixSnippet: `${targetSel} {\n  ${prop.kebab}: ${snap.nearest}px;\n}`,
+          rect,
+        });
+      }
+    }
+  }
+
+  // Global check: maxFontFamilies
+  const fontUsage: FontUsageSummary[] = Array.from(fontUsageMap.values())
+    .map((entry) => ({
+      family: entry.family,
+      count: entry.count,
+      allowed: entry.allowed,
+      sizes: Array.from(entry.sizes).sort((a, b) => a - b),
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  if (fontUsage.length > config.maxFontFamilies) {
+    const usedNames = fontUsage.map((f) => f.family).join(', ');
+    issues.push({
+      id: nextId('font'),
+      category: 'font',
+      severity: 'warning',
+      ruleId: 'font-family-overload',
+      title: 'Trang sử dụng quá nhiều họ font chữ',
+      message: `Phát hiện ${fontUsage.length} họ font khác nhau (${usedNames}), vượt giới hạn tối đa ${config.maxFontFamilies} họ font.`,
+      selector: 'body',
+      tagName: 'body',
+      textSnippet: usedNames.slice(0, 80),
+      zkWidgetClass: zk7.detected ? '.z-page' : undefined,
+      property: 'font-family',
+      currentValue: `${fontUsage.length} họ font`,
+      recommendedValue: `≤ ${config.maxFontFamilies} họ font (${primaryAllowedFont})`,
+      fixSnippet: `body {\n  font-family: '${primaryAllowedFont}', sans-serif;\n}`,
+    });
+  }
+
+  const byCategory = {
+    wcag: 0,
+    font: 0,
+    spacing: 0,
+  };
+  let errorCount = 0;
+  let warningCount = 0;
+
+  for (const issue of issues) {
+    byCategory[issue.category]++;
+    if (issue.severity === 'error') errorCount++;
+    else warningCount++;
+  }
+
+  const wcagPenalty = Math.min(45, byCategory.wcag * 4.5);
+  const fontPenalty = Math.min(25, byCategory.font * 2.5);
+  const spacingPenalty = Math.min(25, byCategory.spacing * 1.5);
+  const score = Math.max(
+    0,
+    Math.min(100, Math.round(100 - wcagPenalty - fontPenalty - spacingPenalty)),
+  );
+  const grade = computeGrade(score);
+
+  const spacingOffenders = Array.from(spacingOffendersMap.values()).sort(
+    (a, b) => b.count - a.count,
+  );
+
+  const paletteDetected = {
+    primaryText: mostFrequentColor(textColorCounts, '#0F172A'),
+    background: mostFrequentColor(bgColorCounts, '#FFFFFF'),
+    accent: mostFrequentColor(accentColorCounts, '#1D4ED8'),
+    border: mostFrequentColor(borderColorCounts, '#E2E8F0'),
+  };
+
+  return {
+    id: `audit-${Date.now()}`,
+    url: doc.location?.href || 'about:blank',
+    pageTitle: doc.title || 'Untitled Page',
+    scannedAt: new Date().toISOString(),
+    viewport: {
+      width: win.innerWidth || 1280,
+      height: win.innerHeight || 720,
+    },
+    config,
+    zk7,
+    summary: {
+      score,
+      grade,
+      totalElementsScanned,
+      totalIssues: issues.length,
+      errorCount,
+      warningCount,
+      byCategory,
+      fontUsage,
+      spacingOffenders,
+      paletteDetected,
+    },
+    issues,
+  };
+}
